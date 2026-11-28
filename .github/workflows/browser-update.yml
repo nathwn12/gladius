@@ -34,7 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: false
+          # This job pushes the bot/browser-update branch back to origin.
+          persist-credentials: true
       - name: check for new Stable (no download)
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/fetch-chromium.ps1 -Check
