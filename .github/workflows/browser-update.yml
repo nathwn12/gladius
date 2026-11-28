@@ -34,7 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: false
+          # This job pushes the bot/browser-update branch back to origin.
+          persist-credentials: true
       - name: check for new Stable (no download)
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/fetch-chromium.ps1 -Check
@@ -60,7 +61,14 @@ jobs:
           git checkout -B $branch
           git add scripts/chromium-manifest.json scripts/fetch-chromium.ps1 src/browser.rs
           git commit -m ("chore(browser): bump chrome-headless-shell to {0}" -f $newVer)
-          git push -u origin $branch
+          # A previous month's PR may still be open and unmerged, so the bot
+          # branch has diverged from a fresh checkout of main. Fetch its tip
+          # and force-with-lease: this updates the PR and still refuses a
+          # concurrent push, but deliberately replaces an older bot commit.
+          $expected = ''
+          git fetch origin $branch 2>$null
+          if ($LASTEXITCODE -eq 0) { $expected = (git rev-parse FETCH_HEAD).Trim() }
+          git push -u ("--force-with-lease=refs/heads/{0}:{1}" -f $branch, $expected) origin $branch
           $existing = ''
           try { $existing = gh pr view $branch --json number --jq '.number' 2>$null } catch { $existing = '' }
           if ([string]::IsNullOrWhiteSpace($existing)) {
