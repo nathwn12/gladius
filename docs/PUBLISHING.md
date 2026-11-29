@@ -32,9 +32,9 @@ The command checks history/version derivation, formatting, clippy, pinned browse
 provisioning and every provisioned browser file, locked release build, browser-free
 unit tests, attribution, final tarball preflight and fresh-profile install/boot.
 The browser-dependent suites (`cargo test --locked`, `cargo test --release --locked`
-and `target\release\gladius.exe selftest`) run byte-identically in the advisory `test`
-job of `ci.yml` on pull requests: job-level `continue-on-error`, a report to
-`$GITHUB_STEP_SUMMARY`, and never on the publish path.
+and `target\release\gladius.exe selftest`) run with the same commands and toolchain
+in the advisory `test` job of `ci.yml` on pull requests: job-level
+`continue-on-error`, a report to `$GITHUB_STEP_SUMMARY`, and never on the publish path.
 It packs once, stages the built runtime ZIP into the package's `bin/`, and tests that
 exact tarball against that exact ZIP. It does not edit tracked manifests or close the
 working tree's changelog.

@@ -167,7 +167,11 @@ fn file_url(p: &std::path::Path) -> String {
 /// Navigate + pin the viewport, failing loudly.
 fn goto(c: &mut Client, page: &std::path::Path, width: i64, height: i64) {
     let nav = c.call("navigate", json!({"url": file_url(page)}));
-    assert!(nav.get("is_error").is_none() && nav.get("isError").is_none());
+    assert!(
+        nav.get("is_error").is_none() && nav.get("isError").is_none(),
+        "navigate to {} failed: {nav}",
+        file_url(page)
+    );
     let vp = c.call("viewport", json!({"width": width, "height": height}));
     assert!(vp.get("isError").is_none(), "viewport: {vp}");
 }
