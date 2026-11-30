@@ -31,7 +31,15 @@ Most browser MCPs wrap a heavyweight driver and leave the agent guessing about p
 
 ## Install
 
-Add the server to your MCP client and restart it:
+Add the server with the official OpenCode command and restart the client:
+
+```sh
+opencode mcp add gladius -- npx -y gladius-mcp
+```
+
+Everything after `--` is the server command. Add `--global` for the global config instead of the project config, or `--env key=value` (repeatable) for environment variables, e.g. `--env GLADIUS_CDP_URL=http://127.0.0.1:9222`.
+
+Or write the raw `mcp.servers` entry yourself:
 
 ```jsonc
 {
@@ -40,18 +48,16 @@ Add the server to your MCP client and restart it:
     "servers": {
       "gladius": {
         "type": "local",
-        "command": ["cmd", "/c", "npx", "-y", "gladius-mcp@latest"]
+        "command": ["npx", "-y", "gladius-mcp"]
       }
     }
   }
 }
 ```
 
-The client spawns npx, which runs the bundled launcher and speaks MCP over stdio. The first tool call provisions the runtime from the zip inside that npm tarball and the browser from Google; both are sha256-verified before and after extraction. npm is the release: no GitHub Release page is involved. A global install is refused by the package's `preinstall` script.
+The config file is `%USERPROFILE%\.config\opencode\opencode.jsonc` on Windows and `~/.config/opencode/opencode.jsonc` on macOS/Linux. Config values accept `{env:USERPROFILE}` / `{env:HOME}` expansion; that is config syntax, not shell syntax.
 
-Check the pin without downloading anything: `npx -y gladius-mcp@latest --doctor` prints the manifest and resolved cache paths and exits 0.
-
-Use `@latest`. Only a published tarball that actually carries the runtime zip under `bin/` is supported; verify it before pinning an exact version. npm versions are immutable: versions published before bundling cannot gain the zip and are legacy and unsupported - their manifest URL points at an empty Releases page, so that fallback may 404.
+Verify after a restart: `opencode mcp list` shows `gladius`, and `npx -y gladius-mcp --doctor` prints the manifest and cache paths and exits 0 without downloading. npm is the release: the first tool call provisions the bundled runtime and the browser from Google, both sha256-verified. Global *npm installs* are refused by `preinstall`; `--global` above configures OpenCode. Pin an exact version only after checking that its published tarball carries `bin/gladius-v<version>-windows-x86_64.zip` — npm versions are immutable.
 
 ## Use it
 
@@ -79,12 +85,6 @@ Twenty-five tools, each with a versioned output schema and `readOnly`/`destructi
 
 Every argument, option and typed error: [docs/GUIDE.md](docs/GUIDE.md).
 
-## Compatibility
-
-Any MCP client that speaks stdio can spawn gladius. The launcher is published as `gladius-mcp` on npm; the server binary is provisioned on first use.
-
-To drive a browser you already run, set `GLADIUS_CDP_URL` to its CDP endpoint. gladius attaches without launching or killing it, and `close` detaches only the session it opened. Headless only: gladius never opens a visible window.
-
 ## Configure it
 
 No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest`, `--version` and `--help`.
@@ -99,28 +99,19 @@ No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest
 | `GLADIUS_STARTUP_TIMEOUT_SECS` | `30` | Deadline for the owned-engine readiness poll. |
 | `GLADIUS_BACKEND_CAPS` | `render` | `dom-only` makes `screenshot` and `visual` refuse with a typed error instead of returning a fake image. |
 
-Attach to a browser you run yourself, so the engine is yours and gladius only drives it. Add this to the `gladius` entry from Install:
-
-```jsonc
-"environment": { "GLADIUS_CDP_URL": "http://127.0.0.1:9222" }
-```
+To attach to a browser you run yourself, add `"environment": { "GLADIUS_CDP_URL": "http://127.0.0.1:9222" }` to the `gladius` entry above.
 
 ## Requirements
 
-- Windows 10/11 x64. The server runtime runs on no other platform.
+- Windows 10/11 x64 only. The server runtime runs on no other platform; `GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass.
 - Node 22.14 or newer, for the `npx` launcher.
 - An MCP client that speaks stdio.
 - The server runtime ships in the npm tarball and provisions offline. Only the pinned browser is fetched from Google on first run; set `GLADIUS_CHROMIUM` to an existing binary to skip that.
 - Headless only: gladius never opens a visible window. To watch a real browser, start your own and attach with `GLADIUS_CDP_URL`.
 
-## Development
+## Contributing and release gates
 
-```sh
-cargo build --locked
-cargo test --locked
-```
-
-The toolchain is pinned by `rust-toolchain.toml`. `cargo fmt --all --check` and `cargo clippy --all-targets --locked -- -D warnings` are the static gate. Architecture, budgets and the frozen tool contract: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Release lane: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+Build commands, the static gate, the test tiers and the release lane live in [CONTRIBUTING.md](CONTRIBUTING.md), which links to the detailed [Publishing](docs/PUBLISHING.md) and [Architecture](docs/ARCHITECTURE.md) docs. They are repo process, not package surface.
 
 ## Status
 
@@ -131,8 +122,7 @@ The toolchain is pinned by `rust-toolchain.toml`. `cargo fmt --all --check` and 
 - [Issues](https://github.com/nathwn12/gladius/issues)
 - [Version tags](https://github.com/nathwn12/gladius/tags) (history markers only; npm is the release)
 - [Guide](docs/GUIDE.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Publishing](docs/PUBLISHING.md)
+- [Contributing](CONTRIBUTING.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 - [MIT](LICENSE)
 

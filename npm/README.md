@@ -10,25 +10,15 @@
 
 ## Install
 
+Add the server with the official OpenCode command and restart the client:
+
 ```sh
-npx gladius-mcp@latest
+opencode mcp add gladius -- npx -y gladius-mcp
 ```
 
-With no arguments this starts the long-lived stdio server. `--doctor` and `--version` are one-shot offline checks that exit; they do not start the server. Global installs are refused. Use `@latest`: only a tarball that actually contains the runtime zip under `bin/` is supported, so verify that before pinning an exact version.
+Everything after `--` is the server command. Add `--global` to write the global config instead of the project config; add `--env key=value` for each environment variable (repeatable), for example `--env GLADIUS_CDP_URL=http://127.0.0.1:9222`. The `-y` keeps the non-interactive npx spawn from prompting.
 
-### Or let your AI install it
-
-```text
-Install nathwn12/gladius (gladius-mcp) with npx gladius-mcp@latest, then prove it works.
-1. Run: npx gladius-mcp@latest
-2. First run: provisions the pinned runtime from the zip bundled in this tarball and the browser from Google, verifies both, then serves MCP over stdio; needs Windows x64 and Node >= 22.14.0.
-3. Done when: npx gladius-mcp@latest --doctor exits 0 and prints "network": "none: this diagnostic performs no fetch and exits before any download code".
-If it fails, stop and paste the full output; do not improvise a fix.
-```
-
-### Wire it yourself
-
-Add the server to an OpenCode config and restart the client:
+Or write the raw `mcp.servers` entry yourself:
 
 ```jsonc
 {
@@ -37,37 +27,43 @@ Add the server to an OpenCode config and restart the client:
     "servers": {
       "gladius": {
         "type": "local",
-        "command": ["cmd", "/c", "npx", "-y", "gladius-mcp@latest"]
+        "command": ["npx", "-y", "gladius-mcp"]
       }
     }
   }
 }
 ```
 
-The `-y` flag keeps the non-interactive spawn from prompting. Any stdio MCP client can use the same command.
+The config file is `%USERPROFILE%\.config\opencode\opencode.jsonc` on Windows and `~/.config/opencode/opencode.jsonc` on macOS/Linux. Config values accept `{env:USERPROFILE}` / `{env:HOME}` expansion; that is config syntax, not shell syntax.
 
-### Offline or pinned
+Verify it:
 
-Use `npx gladius-mcp@latest`. npm is the release: the current release lane builds the runtime ZIP into the tarball under `bin/`, and the launcher provisions from it, so no GitHub Release page is involved. npm versions are immutable: versions published before that bundling do not contain a runtime zip and are legacy and unsupported - the URL recorded in `engine-manifest.json` points at an empty Releases page, so that fallback may 404 and is not a supported source. Before pinning any exact version, verify its published tarball actually contains `bin/gladius-v<version>-windows-x86_64.zip`; version tags are history markers only. The package ships the server runtime but not the browser, so a fresh run still fetches `chrome-headless-shell` from Google; set `GLADIUS_CHROMIUM` to an existing binary to skip that.
+```sh
+opencode mcp list
+npx -y gladius-mcp --doctor
+```
+
+`opencode mcp list` reports `gladius` after a restart. `--doctor` is an offline check: it prints the manifest and resolved cache paths and exits 0 without starting the server or downloading anything. On the first tool call the launcher provisions the runtime bundled in this tarball and the pinned browser from Google, verifying both by sha256 before reuse. npm is the release; there is no GitHub Release page to visit. Global *npm installs* are refused by `preinstall` — `--global` above configures OpenCode, it does not npm-install the package globally.
+
+npx resolves the published latest by default. Pin an exact version only after checking that its published tarball contains `bin/gladius-v<version>-windows-x86_64.zip`: npm versions are immutable, so versions published before the runtime was bundled cannot gain it and are unsupported (their recorded manifest URL points at an empty Releases page and may 404).
 
 ## Tools
 
-Twenty-five tools over one stdio connection: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. The launcher verifies the pinned runtime and browser by sha256 before and after extraction and reuses both on later runs.
+Twenty-five tools over one stdio connection: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
 
-## Requirements
+## Compatibility
 
-- Windows x64. Other platforms refuse at startup; `GLADIUS_MCP_ALLOW_NON_WINDOWS=1` bypasses the gate for diagnostics only.
-- Node.js >= 22.14.0 for the launcher; no package dependencies.
-- An MCP client that speaks stdio.
-- Network on first run to fetch the browser only; the server runtime is bundled in the tarball. Headless only.
+Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, and `close` detaches only its own session. Headless only — gladius never opens a visible window.
+
+Runtime: Windows x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). Node.js >= 22.14.0 is required for the launcher. Fetching the browser on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary to skip that fetch.
 
 ## Status
 
-**Experimental** — pre-release; interfaces may change.
+**Experimental** - pre-release; interfaces may change.
 
 ## Links
 
 - [Issues](https://github.com/nathwn12/gladius/issues)
 - [Version tags](https://github.com/nathwn12/gladius/tags) (history markers only; npm is the release)
-- [npm package](https://www.npmjs.com/package/gladius-mcp)
+- [Repository and contributing](https://github.com/nathwn12/gladius#readme)
 - [MIT licence](LICENSE)
