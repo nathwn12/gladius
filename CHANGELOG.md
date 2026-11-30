@@ -6,14 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-30
+
 ### Added
 
+- Official OpenCode install: `opencode mcp add gladius -- npx -y gladius-mcp` (OpenCode v2.4.3), with the raw `mcp.servers` JSON, the config-file locations on Windows/macOS/Linux and a stranger-runnable verify step documented in both the repository and npm READMEs. The npm keywords and GitHub topics now carry `opencode`, `chrome-devtools-protocol` and `ai-agents` for discoverability.
 - MCP skills (SEP-2640): the server now advertises `resources` and the `io.modelcontextprotocol/skills` extension, and implements `skills/list`, `skills/get` and `resources/read` for embedded skills; ships a seed `sessions` skill carrying the attach/ensure lifecycle and visual-vs-layout guidance.
 
 ### Fixed
 
 - A hard-killed server's stale profile is swept even when Windows still holds a lock on a file in it: `sweep_stale_profiles` now uses the same bounded `sweep_profile_dir` retries as `close()`, so a job-reaped browser whose pid reads dead no longer leaves its profile behind for the next launch's recovery check.
 - `navigate` no longer fails on CDP's `net::ERR_ABORTED` ack when the requested URL actually committed. Chromium reports that error for a superseded navigation (a fresh browser's `about:blank` load racing the first tool navigation); the tool now verifies `window.location.href` and fails loud only when the requested URL did not commit. The one-shot retry in `tests/safety.rs` is gone.
+
+### Changed
+
+- The npm README is now the package surface only: install, config, tools, platform and status. Repo-process material (build commands, static gate, test tiers and the release handoff) moved to a linked `CONTRIBUTING.md`; the repository README links there instead of duplicating it. Windows-only wording is one explicit platform line, not an implied cross-platform promise.
+- Release version cells move together to 0.9.0: `Cargo.toml`, `Cargo.lock`, `npm/package.json` (including the global-install hint), `npm/engine-manifest.json` and this changelog. This hop is derived from history: `feat(mcp): serve skills over the SEP-2640 extension` is unreleased since v0.8.2, so a patch bump is refused by `scripts/derive-release.mjs`.
 
 ## [0.8.2] - 2026-11-26
 
