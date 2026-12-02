@@ -1,19 +1,19 @@
 {
-    "_comment":  "Pinned Chrome-for-Testing chrome-headless-shell manifest for gladius (win64 only). Hashes computed BY US on 2026-11-01 from the real downloaded archive: downloaded https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.80/win64/chrome-headless-shell-win64.zip via Invoke-WebRequest, hashed the zip with Get-FileHash SHA256, extracted with Expand-Archive, then hashed every extracted file with SHA256 and recorded sizes. The upstream CfT JSON endpoints carry NO sha256 field, so this file is the sole integrity root. scripts/fetch-chromium.ps1 verifies the zip AND every listed file (exact set, no extras) before provisioning, and re-verifies on reuse. Keep this file, the script constants, and the pinned version in lockstep.",
+    "_comment":  "Pinned Chrome-for-Testing chrome-headless-shell manifest for gladius (win64 only). Hashes computed BY US on 2026-12-02 from the real downloaded archive: downloaded https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/win64/chrome-headless-shell-win64.zip via Invoke-WebRequest, hashed the zip with Get-FileHash SHA256, extracted with Expand-Archive, then hashed every extracted file with SHA256 and recorded sizes. The upstream CfT JSON endpoints carry NO sha256 field, so this file is the sole integrity root. scripts/fetch-chromium.ps1 verifies the zip AND every listed file (exact set, no extras) before provisioning, and re-verifies on reuse. Keep this file, the script constants, and the pinned version in lockstep.",
     "browser":  {
                     "project":  "Chrome for Testing: chrome-headless-shell (headless-only //content wrapper)",
-                    "version":  "156.0.8078.80",
+                    "version":  "158.0.8127.91",
                     "platform":  "win64",
-                    "resolvedFrom":  "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json (Stable channel pin, read 2026-11-01; a channel name is NOT a pin, the resolved version string is)",
+                    "resolvedFrom":  "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json (Stable channel pin, read 2026-12-02; a channel name is NOT a pin, the resolved version string is)",
                     "asset":  {
                                   "name":  "chrome-headless-shell-win64.zip",
-                                  "url":  "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.80/win64/chrome-headless-shell-win64.zip",
-                                  "sha256":  "10a77466005e7f64e00f1a75fd1ea81f4a38a60093c65fea6895843b26e60a9a",
-                                  "size":  125772546
+                                  "url":  "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/win64/chrome-headless-shell-win64.zip",
+                                  "sha256":  "e0ab6037cf978b9638e99dfb090dc30fdaa25d3ce596ad7eebe875a100825f3b",
+                                  "size":  127879312
                               },
                     "root":  "chrome-headless-shell-win64",
                     "fileCount":  288,
-                    "totalSize":  295451849,
+                    "totalSize":  297886315,
                     "files":  [
                                   {
                                       "name":  "chrome-headless-shell-win64/ABOUT",
@@ -22,23 +22,23 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/chrome-headless-shell.exe",
-                                      "sha256":  "f56585149c1b55845536f963b754bf2db5a907ef8f0cc442569690e0f70c99f8",
-                                      "size":  221050880
+                                      "sha256":  "0f00395df9592717477452640834656fb50cb5c1a0ae3b90fee7b05213e5f4fc",
+                                      "size":  222849536
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/headless_command_resources.pak",
-                                      "sha256":  "4eecdc01a7158a78f68b6b20f1452586aa04d2ed2e1b56084c55d51ec3f31707",
-                                      "size":  3109
+                                      "sha256":  "d7e155ff1133b2ffbe2b195b0ab7be54f6c4c6db041f523004825a3feaf6c2e9",
+                                      "size":  2662
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/headless_lib_data.pak",
-                                      "sha256":  "b61373d9b454248358667ad4b11ff18d4dc7c326281e9b3d85fac444d95c866f",
-                                      "size":  733182
+                                      "sha256":  "67af3b5c1a5b6cd7640766f40a1ab3cb6fd96b8cd3a6ae5a4dd399e0f20df2b8",
+                                      "size":  737239
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/headless_lib_strings.pak",
-                                      "sha256":  "627dcec6ee6f3f7ceadd5dd32023b903a85bca94510a7de3676cbe6793327714",
-                                      "size":  5019963
+                                      "sha256":  "ddd652ebcbb1e5e5ba429abdcb792d44c1d4ac3a543733690bf27d2d516d1aa8",
+                                      "size":  5049530
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/hyphen-data/hyph-af.hyb",
@@ -307,23 +307,23 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/libEGL.dll",
-                                      "sha256":  "3cd45b7eb7720c16d1429f7ee7b6addcdce562de7eb0d95a87cfbcbdd6ac853e",
-                                      "size":  453120
+                                      "sha256":  "69dd2d253c4ef20cf89273ad2520462e6e48f3464d8de73637311db85ad14570",
+                                      "size":  455680
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/libGLESv2.dll",
-                                      "sha256":  "bbe74ced19ae3eedb15eca4329e175db4a9c65166031a9b20fbe437bfc7ed745",
-                                      "size":  453120
+                                      "sha256":  "529bd4328d3b277fc068e09b752b7c201f62f6853a62ee58be426717b320eb23",
+                                      "size":  455680
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/LICENSE.headless_shell",
-                                      "sha256":  "1b6e83846a68f8f0a383057c78d180d58ec11a0abfcba380f11d5c2f4b45b273",
-                                      "size":  2451393
+                                      "sha256":  "22b1dcd67a8831f2181162f046233337ccf0ad7f1f017d4928d883d4a4e1d5ae",
+                                      "size":  2377353
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/af.pak",
-                                      "sha256":  "ce106b30d5cacf1c77975e156a24d81e9cf8013590c70e386da5fbb190c7bc13",
-                                      "size":  570793
+                                      "sha256":  "861ec53984f972d3e6331fac0723453ba4547661fef9a34464a1c013c3d2fe1b",
+                                      "size":  577708
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/af_FEMININE.pak",
@@ -342,8 +342,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/am.pak",
-                                      "sha256":  "9ef5450a267d3318ee4755398550a703fe42e3e52cb0ff1ec337bd2fa36de8d9",
-                                      "size":  922290
+                                      "sha256":  "aee48e86d0d9609d1e446a188b3bf8e0f8da129647f3d1c4be5da92f1ae368b9",
+                                      "size":  935993
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/am_FEMININE.pak",
@@ -362,8 +362,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ar.pak",
-                                      "sha256":  "49d3de639bc8c37301f6ba1ce2ac22d43b412ccad765b83a39d3ee4f69e21e41",
-                                      "size":  1024041
+                                      "sha256":  "62825bc6ec54449de70f0bc2047d5ebecf5c07c0ac6d9567c61ee687947583ae",
+                                      "size":  1044293
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ar_FEMININE.pak",
@@ -382,8 +382,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/bg.pak",
-                                      "sha256":  "24bb64710390343aaeae4dbe381b7bd534b979cfab8e4c49118d7be98284586d",
-                                      "size":  1059961
+                                      "sha256":  "023f2eaedb89623e170c45f48f4a9d0f6cd58b150e462e78ea39e09bcc3a50c2",
+                                      "size":  1074059
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/bg_FEMININE.pak",
@@ -402,8 +402,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/bn.pak",
-                                      "sha256":  "197a0dbcf6108d22c039282154143fdd86dc8cf7af1aeb33ff8a7cfeda3919aa",
-                                      "size":  1349834
+                                      "sha256":  "3b6d95f068fdd0dae21e798217c8d6586ca92052d9e4308d1c4aa1fc3fb6e79b",
+                                      "size":  1368276
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/bn_FEMININE.pak",
@@ -422,8 +422,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ca.pak",
-                                      "sha256":  "4a51fd0bae6cfa78d32b2e42395e1f5cceab8c95ec22cfaeffce774da9fe81bf",
-                                      "size":  651879
+                                      "sha256":  "cb02519f3ff322f39f866fa10a717a11b539536fb46ea0ab42c74922d8651578",
+                                      "size":  659344
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ca_FEMININE.pak",
@@ -442,8 +442,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/cs.pak",
-                                      "sha256":  "a37f036e23c2df32409eb9f7cbe1709f1af5719cc5087b9a307ccb5e4b071f4f",
-                                      "size":  668974
+                                      "sha256":  "8748d48353eaaccb06f9f85d1302816341e9f62f673d17f1768aa00175af1297",
+                                      "size":  680611
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/cs_FEMININE.pak",
@@ -462,8 +462,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/da.pak",
-                                      "sha256":  "6e1f902ee739c1cfb766325fb8de806d600fc5c12cd8486e446d789d1cd6066e",
-                                      "size":  603917
+                                      "sha256":  "069d519f5a7305c99faa6159f4edd72a2af76ac5d44d4da8aec6f1742fe15048",
+                                      "size":  612611
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/da_FEMININE.pak",
@@ -482,8 +482,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/de.pak",
-                                      "sha256":  "265f496409b149790f8c35cfc1de1bbdc37934631949fbac5fdf70b5f94e9c04",
-                                      "size":  656392
+                                      "sha256":  "7d92a4e3769f16a6ee92a7b73aa993c847fb9cf6959b7b47f8d4d38a01b83571",
+                                      "size":  664052
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/de_FEMININE.pak",
@@ -502,8 +502,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/el.pak",
-                                      "sha256":  "b5ceb0d83963c9773f406ff8e6af6f6942a3aa61da602223d357ac15d6526ccc",
-                                      "size":  1165888
+                                      "sha256":  "a4ddccfc17e371fd965423b749dea2bb3ffce173b9bb02b3689bbe31292d3fc6",
+                                      "size":  1179973
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/el_FEMININE.pak",
@@ -522,8 +522,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/en-GB.pak",
-                                      "sha256":  "e76f92581c59ff52e288b0768cf057eedb7380596e5d363f8998a0a5793ec277",
-                                      "size":  520123
+                                      "sha256":  "687562dfa0247cb4938f84388252e2af2ace6c93473a0a51cd407f50248ca1f2",
+                                      "size":  526366
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/en-GB_FEMININE.pak",
@@ -542,8 +542,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/en-US.pak",
-                                      "sha256":  "cf418307038a611e8d6729dedc10ad5d738c0c88fa57298c33f4d768ae67d62c",
-                                      "size":  526058
+                                      "sha256":  "ec6dcfd262aa5e9818662d57882b3241255b70af69294f6358281171dced89ec",
+                                      "size":  532507
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/en-US_FEMININE.pak",
@@ -562,8 +562,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/es.pak",
-                                      "sha256":  "f04af098e23b0af87be7a60b51f4ff22262a2fe2346a4a7725306f22da153eb7",
-                                      "size":  633712
+                                      "sha256":  "0f855a5fbdb80713bfe42d14e93a7b593998744d241518117a27ec4079181f52",
+                                      "size":  641437
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/es_FEMININE.pak",
@@ -582,8 +582,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/es-419.pak",
-                                      "sha256":  "4ed40ac09ff1a5d99af6340fae318583925e15cde7f3d113d69f96fe3a30194d",
-                                      "size":  637110
+                                      "sha256":  "fab2ad63a05f740553a331f2dea4ec2c5127cca7ff1f64f2908a4570cca86a5e",
+                                      "size":  645320
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/es-419_FEMININE.pak",
@@ -602,8 +602,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/et.pak",
-                                      "sha256":  "00e327c54e0f0a086ece71546246641c68a489ea0f5a85c24a279ab37d95eb16",
-                                      "size":  580901
+                                      "sha256":  "5f326847ab70d9164f4c9963238e54477291ee79c5d97af19d570765af15daeb",
+                                      "size":  588155
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/et_FEMININE.pak",
@@ -622,8 +622,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fa.pak",
-                                      "sha256":  "3e9957b08b9e3bdacee7f91ccaa1c12d8cb2f1c56a0a58993a9d54baab4ce192",
-                                      "size":  957348
+                                      "sha256":  "e8182c8b8497b3d586c6eb05aeec2faf2c8dcb2af3c97912dd1963b5d5ca1aa0",
+                                      "size":  971337
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fa_FEMININE.pak",
@@ -642,8 +642,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fi.pak",
-                                      "sha256":  "306bf98eeb61fd31dbf76c29a4428c743fde7e356e127d87ee626d6de071c22e",
-                                      "size":  590079
+                                      "sha256":  "b113ea758912347c7312de7e88f4b834d8ab6ebd9544b39340546afdc8028536",
+                                      "size":  597527
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fi_FEMININE.pak",
@@ -662,8 +662,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fil.pak",
-                                      "sha256":  "2d01b28fd1be4122bf5f5e262fd514ea03d1f8818712e60024fda9dcebebd77d",
-                                      "size":  666428
+                                      "sha256":  "d5b28f9c30707134e26c3ec49f4720bd72e4f707dbd80ccffcb70d316f54f11d",
+                                      "size":  675644
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fil_FEMININE.pak",
@@ -682,8 +682,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fr.pak",
-                                      "sha256":  "79ac32edcae79a4ec5a64f9fbf631b2ca418a1dc16ea4727bd3cf66a86637f68",
-                                      "size":  693709
+                                      "sha256":  "0c32e8b2f998c426a2b5fb9bd65634f7ed6c9316f418cc2b80fdc5c91f42b022",
+                                      "size":  703839
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/fr_FEMININE.pak",
@@ -702,8 +702,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/gu.pak",
-                                      "sha256":  "758725961a625c051f5503e7beb4bbfa0141ed3a7d0ca1d0185953a7901baf53",
-                                      "size":  1341150
+                                      "sha256":  "ee2cbefb47ea9fe2d707d0872b42c848c1d6254c421d885cd7caa7dc27df5eb5",
+                                      "size":  1359693
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/gu_FEMININE.pak",
@@ -722,8 +722,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/he.pak",
-                                      "sha256":  "43263418b9cf2ca7ddcee78e2efd5ebdf7236007880c813f65064ebbc938fad9",
-                                      "size":  839514
+                                      "sha256":  "f911c69f5029e7f5be8d40eac1cd35d5c3fee37251273e05717d4f1caa7d012f",
+                                      "size":  853907
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/he_FEMININE.pak",
@@ -742,8 +742,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hi.pak",
-                                      "sha256":  "d1687abc559703a9ca9a22060c28afeef942233f43b3298009d7b7561170c8c8",
-                                      "size":  1430098
+                                      "sha256":  "3a7b9a0d04e9cef5dac21338949bbe4590b87d63887251a41963af314981a227",
+                                      "size":  1446780
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hi_FEMININE.pak",
@@ -762,8 +762,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hr.pak",
-                                      "sha256":  "74ca44acc8816af7c347bcfcf081919e088ed887db18e376e5bc7ab7f20c0fbe",
-                                      "size":  644445
+                                      "sha256":  "e4c9434c429762348c25cd7a5ff7cb501cdb4be087b84845083547865f89e448",
+                                      "size":  655237
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hr_FEMININE.pak",
@@ -782,8 +782,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hu.pak",
-                                      "sha256":  "5ac604f25a9fc4029064e72aa02f99301393063bbe6ed8acab82d4875d2d542d",
-                                      "size":  691093
+                                      "sha256":  "00222992cf32ba7afec3356f6677340584903e1b5ff29eec80826258aac6c117",
+                                      "size":  698688
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/hu_FEMININE.pak",
@@ -802,8 +802,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/id.pak",
-                                      "sha256":  "60b7bf50cc0bd00e88a132c560a71bf8b9567f0db9f2ea9fb8ab4b4cb89dcaf9",
-                                      "size":  571691
+                                      "sha256":  "43be86495efa3f8631e9c8f2177a1f0225d958851020d2fd40a7af8cf2a58c00",
+                                      "size":  579505
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/id_FEMININE.pak",
@@ -822,8 +822,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/it.pak",
-                                      "sha256":  "73393aaf26cbcbb23c4534da3b687d9b9e2527e3e055069aca12d09ae3e98455",
-                                      "size":  631594
+                                      "sha256":  "7850211d0856aab9e4aa076fc7cb9cde4005b8ee39245bfddee206f9f7e5b387",
+                                      "size":  639073
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/it_FEMININE.pak",
@@ -842,8 +842,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ja.pak",
-                                      "sha256":  "a1ed1ce22c3b77e386a418ef560c170c843e4109d64085c92f68f2faa987b546",
-                                      "size":  764188
+                                      "sha256":  "d814c6873c769e837b771d77a74916ed26da6f4e43e0523cc4503715843368ad",
+                                      "size":  774302
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ja_FEMININE.pak",
@@ -862,8 +862,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/kn.pak",
-                                      "sha256":  "7029879932921b1308888635c84e8cb23a65bd95b10ca7a98ffdc088906a7359",
-                                      "size":  1537097
+                                      "sha256":  "ad42bdd92f35ea0b71d9a70c281218073737971de985d2fbb9f57d6b235e34c0",
+                                      "size":  1560933
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/kn_FEMININE.pak",
@@ -882,8 +882,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ko.pak",
-                                      "sha256":  "979d76e8da0c399e4454ec9d657d7b5ff5ff5776b25436eee6f84db9b96cfe76",
-                                      "size":  652044
+                                      "sha256":  "be859a455c2755cd2e122b826feee4342aa2b67decec2e2aca49b74d33521ba9",
+                                      "size":  660862
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ko_FEMININE.pak",
@@ -902,8 +902,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/lt.pak",
-                                      "sha256":  "fa8fac8a8efcf771c418eab93d84ebacac6aa61d3f203df1427a83cde5ed667d",
-                                      "size":  698549
+                                      "sha256":  "c2d234e06ec2554895ede13db29b691ff896d7b0afd8a32cc27f4c30e2e1ea72",
+                                      "size":  712719
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/lt_FEMININE.pak",
@@ -922,8 +922,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/lv.pak",
-                                      "sha256":  "a93634a888b7c6070e1948969c301110760f363b0c0be1e2644c00ba5d1e330f",
-                                      "size":  695739
+                                      "sha256":  "8b2ab90b7f845c6172eff676803d04a563d124fc224969b3ee1a888a3af48027",
+                                      "size":  707869
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/lv_FEMININE.pak",
@@ -942,8 +942,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ml.pak",
-                                      "sha256":  "0f6402e595166126fb5ebc5b05f9c52059687eb012b35664215c53b2ac1b82c7",
-                                      "size":  1582510
+                                      "sha256":  "ef69ae14087f25472ede62aac1c48fc73d1118ca0d4d7f0496264b140c636a20",
+                                      "size":  1600215
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ml_FEMININE.pak",
@@ -962,8 +962,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/mr.pak",
-                                      "sha256":  "16410544a67b92143c44a9f839fb8fe383cd176e21796dd4d05a456bee32a329",
-                                      "size":  1312397
+                                      "sha256":  "7da72ea47db3bbbb759326fc3dcb7d176ca83e2e661b0e27fe84e0c169b9b4b2",
+                                      "size":  1328423
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/mr_FEMININE.pak",
@@ -982,8 +982,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ms.pak",
-                                      "sha256":  "7a51e02f06c36fa9eed6232b79e482d42dcdf55fd1000d6f484cb11b3a4a2769",
-                                      "size":  601311
+                                      "sha256":  "d37389525f0cab7bec42a2969ba53c14ed76219fa977dd9ca5d161c0170c8ef1",
+                                      "size":  609631
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ms_FEMININE.pak",
@@ -1002,8 +1002,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/nb.pak",
-                                      "sha256":  "8e07b210b38f2e349377de7de211050d7231ea11862b33575497743dfba4c3ca",
-                                      "size":  573595
+                                      "sha256":  "0b6fa170ffb8e80f8ae4b0331db6eebe6e89b5f202234dd6582559017db15652",
+                                      "size":  581194
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/nb_FEMININE.pak",
@@ -1022,8 +1022,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/nl.pak",
-                                      "sha256":  "4545fa399d44432fbeaa0f0ca8eaccb184dbd3b6ada40c10954ec801ebce4f5a",
-                                      "size":  599456
+                                      "sha256":  "7edfab7441f686b56f0b38a04a121d27fa9728b232fc79743b8e22f9f4a99541",
+                                      "size":  607160
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/nl_FEMININE.pak",
@@ -1042,8 +1042,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pl.pak",
-                                      "sha256":  "7cee8d824ce931aaa8a442b10f8bf7cc863aa31212b8b57622c3ce9eb710b9b9",
-                                      "size":  671001
+                                      "sha256":  "c33df0e1f787610753d384ca6e884d19f9e6efa82fe15562beda8188437d68b9",
+                                      "size":  683362
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pl_FEMININE.pak",
@@ -1062,8 +1062,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pt-BR.pak",
-                                      "sha256":  "99ed761580173238664ab8cb932921ed912209510b5c9bc34c23fc76db8bc0dc",
-                                      "size":  627583
+                                      "sha256":  "92631bdf3e1b200a8f11610f1efb58520aae921be0f3511799c66c4cd12952d4",
+                                      "size":  636707
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pt-BR_FEMININE.pak",
@@ -1082,8 +1082,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pt-PT.pak",
-                                      "sha256":  "9170dffb7c9d9ad34529c93b4001be448d79e6d90541b88540abf7e75a546e6f",
-                                      "size":  631104
+                                      "sha256":  "e7d0d5d04115257453cb99df38a6d0d3043867b7eb70663b429dabb749797fb4",
+                                      "size":  638848
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/pt-PT_FEMININE.pak",
@@ -1102,8 +1102,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ro.pak",
-                                      "sha256":  "57341a9e02be7d5850a36f60b98256a181e8fbc1f458a3844f8d6fa8f12f47ed",
-                                      "size":  652716
+                                      "sha256":  "9871f65d2eaed189da63237fd704faf076bf0d89bcc3e105bb5f12145c448783",
+                                      "size":  661784
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ro_FEMININE.pak",
@@ -1122,8 +1122,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ru.pak",
-                                      "sha256":  "80e54b70944e980ca82581837d8577ff032874e7b4a9ea749290a31160de3684",
-                                      "size":  1077586
+                                      "sha256":  "6a52327adba4275405bcf3f3ae455bd824e45e0c02723d250b3cea39fca42f6c",
+                                      "size":  1097456
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ru_FEMININE.pak",
@@ -1142,8 +1142,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sk.pak",
-                                      "sha256":  "1da85f1e78aeaf2aab1413ffbcb5c2894c9c30cc1baf7c1b2a2ffc53c6728406",
-                                      "size":  680199
+                                      "sha256":  "96f36dc4ddcfeaf142ecbd6a0c664e5f32d8d55b3296d512e9f74fbb5807a1d5",
+                                      "size":  691308
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sk_FEMININE.pak",
@@ -1162,8 +1162,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sl.pak",
-                                      "sha256":  "67f84be866b6c3049fea2a7cbc2696a17020bbfb19ad00925fa41a2fbf2d57ec",
-                                      "size":  648458
+                                      "sha256":  "a4357c2a7c239fae4a1a6424a231710a4e95f8ea539364dd5d461da096efd123",
+                                      "size":  660070
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sl_FEMININE.pak",
@@ -1182,8 +1182,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sr.pak",
-                                      "sha256":  "b8d570f422d33ba7f053e69c05730a08719a8cf0f180d0ad7193802f357eaeef",
-                                      "size":  997283
+                                      "sha256":  "45bc01ae8688e026be3f4d12a2e0bec078aa0caa9533e84d9d12bd6ebf3220c5",
+                                      "size":  1015782
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sr_FEMININE.pak",
@@ -1202,8 +1202,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sv.pak",
-                                      "sha256":  "001e7bc7927106de23051a2abb4aa9746a322c443f803d2be14208346f94fbc8",
-                                      "size":  582243
+                                      "sha256":  "2de8ead4f39fe6cb2a38de3a4d60b595e102b9eaa6791b966c2ee32d2499b5ff",
+                                      "size":  589416
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sv_FEMININE.pak",
@@ -1222,8 +1222,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sw.pak",
-                                      "sha256":  "022af02050e503230344ffa390d5fb5bf9dfc265ce4139e3fce6f946dae68a3e",
-                                      "size":  615870
+                                      "sha256":  "7ca4f3ec9a81f24e97be0efdbc69e8abac7c60e32ca1c69a0c41f54223f5306b",
+                                      "size":  623851
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/sw_FEMININE.pak",
@@ -1242,8 +1242,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ta.pak",
-                                      "sha256":  "aa47898d9962c93d3647440d604ff0262dac89ffd0f5069ec73488efeec9caab",
-                                      "size":  1577261
+                                      "sha256":  "aa931d175779baeac16ada27c10803b93be5cea757861c9e3b1ddcacb5207e9d",
+                                      "size":  1595306
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ta_FEMININE.pak",
@@ -1262,8 +1262,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/te.pak",
-                                      "sha256":  "b92d16b80d40a3c4aae809f4b59afd1116c733fba12ad76da7fa5fb92861af35",
-                                      "size":  1462228
+                                      "sha256":  "d06d1e57dbc98f4ffdd7914e814f90ac51bb9db49d11dac56f739730b7efd7a9",
+                                      "size":  1477439
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/te_FEMININE.pak",
@@ -1282,8 +1282,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/th.pak",
-                                      "sha256":  "75a6fc015b6ce17ef2628308f278383de8b84a900e445a89fc5ef8e11f50e64a",
-                                      "size":  1224080
+                                      "sha256":  "9b58614520c7a8ca4190440a7e513ab48a0efe7596c48599b165bb2225b4b507",
+                                      "size":  1239547
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/th_FEMININE.pak",
@@ -1302,8 +1302,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/tr.pak",
-                                      "sha256":  "40406a005316f949291166ac9f9cbd6dedf17dd4a910ef16452999ad37ab3694",
-                                      "size":  628212
+                                      "sha256":  "549b03f18cb37178407858fa9f8f49ed94e4c66a59f4edc3e06b281fb21fc24e",
+                                      "size":  635597
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/tr_FEMININE.pak",
@@ -1322,8 +1322,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/uk.pak",
-                                      "sha256":  "06dfb1dc8555b8731ed1218ad3d26788330382f1e5e08886d58953425240ab47",
-                                      "size":  1085253
+                                      "sha256":  "3397b78e60d0ac9d5d30f343e18e8d735765b65ccd2e8a231253e5e77cc85d0e",
+                                      "size":  1105244
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/uk_FEMININE.pak",
@@ -1342,8 +1342,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ur.pak",
-                                      "sha256":  "59bee5990afd80438a1c1eefc1ff121eb41c9a0dfaa249bf007d24d38451f204",
-                                      "size":  938038
+                                      "sha256":  "65571050d672ea54392b6edd8a0d68fbfc3ab8febc7663347a2842786403a9d2",
+                                      "size":  950335
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/ur_FEMININE.pak",
@@ -1362,8 +1362,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/vi.pak",
-                                      "sha256":  "5cb1ee1dfbe6fe2ac9451c7c8d2e5817b5c8f45bbe9f0ae144f10b1ba2f04958",
-                                      "size":  747824
+                                      "sha256":  "4f840058c2fdb7051427e8c7c29a570e453bae687f60d3b69a0c75053ec9b003",
+                                      "size":  757735
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/vi_FEMININE.pak",
@@ -1382,8 +1382,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/zh-CN.pak",
-                                      "sha256":  "91e6d48fce7dd8ea1cb446c1d45d13e511170dfc829656b91a3656aef58a8995",
-                                      "size":  534976
+                                      "sha256":  "1c572ddbe670b70df69fa19238efa7f3b469e438d627d5637fe63ac710e0fefc",
+                                      "size":  542067
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/zh-CN_FEMININE.pak",
@@ -1402,8 +1402,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/zh-TW.pak",
-                                      "sha256":  "f713f9ba5328712aa7209ea3e80708597d043dcf4f4da96986e9c5e6f55195c7",
-                                      "size":  528890
+                                      "sha256":  "64f979b2529c1c5d257fe9a8ae4e70eb71a904d505b08933c974310baaedb763",
+                                      "size":  535361
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/locales/zh-TW_FEMININE.pak",
@@ -1432,18 +1432,18 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/resources/accessibility/reading_mode_gdocs_helper_manifest.json",
-                                      "sha256":  "bde830e53e631f7aaaa903c5dbb31a28ff6c022d9548f3291e7297ce35098fab",
+                                      "sha256":  "f4c6ebbf7c8faf6538a4abf29cb80dffea41c2d917f164196f663f606e6e6a50",
                                       "size":  2400
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/v8_context_snapshot.bin",
-                                      "sha256":  "3dac997c12e4be8b6127cc7156f53b0e63486c926c6adb9e2c1eb5095444fcf7",
-                                      "size":  753112
+                                      "sha256":  "e9880677788a3fb44d58a320c6be5a32b228eab8448cfdcef13f450820768add",
+                                      "size":  709560
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/vk_swiftshader.dll",
-                                      "sha256":  "147f16d9f856a2a0e1c85db8c1c331a8fd105ca5a1ab709b3c9d893f138b23e9",
-                                      "size":  5396480
+                                      "sha256":  "91f79c3be4e1b2cd3bd30331762340a17ccfe02b7b067c11bc19023f08420ac8",
+                                      "size":  5472768
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/vk_swiftshader_icd.json",
@@ -1452,8 +1452,8 @@
                                   },
                                   {
                                       "name":  "chrome-headless-shell-win64/vulkan-1.dll",
-                                      "sha256":  "f95e262324a045f46abf819521cdad5079d4bb096d4e96f3073af72008e6d85c",
-                                      "size":  986112
+                                      "sha256":  "2dbcd2f15986fcd4341c20711d173757f32acd2bec0268fd88ed03c0e61a966d",
+                                      "size":  989184
                                   }
                               ]
                 }

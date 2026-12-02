@@ -37,12 +37,12 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # Pin (keep in lockstep with scripts/chromium-manifest.json).
-$PinnedVersion = '156.0.8078.80'
+$PinnedVersion = '158.0.8127.91'
 $Platform = 'win64'
 $AssetName = 'chrome-headless-shell-win64.zip'
-$AssetUrl = 'https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.80/win64/chrome-headless-shell-win64.zip'
-$ExpectedZipSha256 = '10a77466005e7f64e00f1a75fd1ea81f4a38a60093c65fea6895843b26e60a9a'
-$ExpectedZipSize = 125772546
+$AssetUrl = 'https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/win64/chrome-headless-shell-win64.zip'
+$ExpectedZipSha256 = 'e0ab6037cf978b9638e99dfb090dc30fdaa25d3ce596ad7eebe875a100825f3b'
+$ExpectedZipSize = 127879312
 $ZipShort8 = $ExpectedZipSha256.Substring(0, 8)
 $ManifestName = 'chromium-manifest.json'
 $CacheOverrideEnv = 'GLADIUS_CHROMIUM_CACHE'
