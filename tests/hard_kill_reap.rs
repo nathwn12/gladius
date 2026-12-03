@@ -219,7 +219,7 @@ fn shutdown(c: Client) {
 fn hard_kill_reaps_owned_browser_tree_and_sweeps_stale_profile() {
     let mut a = Client::spawn();
     let apid = a.child.id();
-    a.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    a.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = a.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "A navigate ok: {nav}");
 
@@ -265,7 +265,7 @@ fn hard_kill_reaps_owned_browser_tree_and_sweeps_stale_profile() {
     );
 
     let mut b = Client::spawn();
-    b.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    b.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let navb = b.call("navigate", json!({"url": fixture_url()}));
     assert!(navb.get("isError").is_none(), "B navigate ok: {navb}");
     assert!(
@@ -422,7 +422,7 @@ fn parent_pid(_pid: u32) -> Option<u32> {
 fn pid_file_reaps_a_jobless_orphan() {
     let mut a = Client::spawn_with_env(&[("GLADIUS_TEST_NO_JOB", "1")]);
     let apid = a.child.id();
-    a.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    a.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = a.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "A navigate ok: {nav}");
 
@@ -474,7 +474,7 @@ fn pid_file_reaps_a_jobless_orphan() {
     );
 
     let mut b = Client::spawn();
-    b.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    b.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let navb = b.call("navigate", json!({"url": fixture_url()}));
     assert!(navb.get("isError").is_none(), "B navigate ok: {navb}");
 
@@ -523,7 +523,7 @@ fn pid_file_reaps_a_jobless_orphan() {
 fn launch_once_in(temp: &std::path::Path) -> Client {
     let t = temp.to_string_lossy().into_owned();
     let mut c = Client::spawn_with_env(&[("TEMP", &t), ("TMP", &t)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
     c

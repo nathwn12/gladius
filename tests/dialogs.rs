@@ -182,7 +182,7 @@ fn eval_text(c: &mut Client, expr: &str) -> String {
 fn dialogs_accept_policy_reports_text_and_effect() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/dialogs2.html");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
@@ -262,7 +262,7 @@ fn dialogs_accept_policy_reports_text_and_effect() {
 fn dialogs_dismiss_policy_observably_refuses() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/dialogs2.html");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
@@ -308,7 +308,7 @@ fn dialogs_dismiss_policy_observably_refuses() {
 fn dialogs_beforeunload_never_deadlocks() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/dialogs2.html");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");

@@ -320,7 +320,7 @@ const SECRETS: &[&str] = &[
 fn snapshot_redacts_password_and_autocomplete_values() {
     let port = serve_body(SAFETY_HTML);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(!is_error(&nav), "navigate ok: {nav}");
@@ -406,7 +406,7 @@ fn snapshot_redacts_password_and_autocomplete_values() {
 fn dead_session_recovers_on_fresh_page() {
     let port = serve_body(SAFETY_HTML);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(!is_error(&nav), "navigate ok: {nav}");
@@ -479,7 +479,7 @@ fn dead_session_recovers_on_fresh_page() {
 fn wait_for_selector_fails_fast_on_dead_session() {
     let fake = FakeEngine::spawn();
     let mut c = Client::spawn_with_env(&[("GLADIUS_CDP_URL", &fake.url)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let t0 = Instant::now();
     let w = c.call(
@@ -521,7 +521,7 @@ fn wait_for_selector_fails_fast_on_dead_session() {
 fn key_rejects_unknown_name() {
     let port = serve_body(SAFETY_HTML);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(!is_error(&nav), "navigate ok: {nav}");
@@ -605,7 +605,7 @@ fn eval_text(c: &mut Client, expr: &str) -> String {
 fn dialog_note_truth_under_dismiss_policy() {
     let port = serve_body(DIALOG_HTML);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(!is_error(&nav), "navigate ok: {nav}");
@@ -675,7 +675,7 @@ const VIS_HTML: &str = r#"<!doctype html>
 fn wait_for_selector_requires_visibility() {
     let port = serve_body(VIS_HTML);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(!is_error(&nav), "navigate ok: {nav}");

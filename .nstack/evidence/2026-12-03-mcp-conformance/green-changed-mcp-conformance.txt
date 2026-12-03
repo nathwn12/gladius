@@ -1,0 +1,29 @@
+   Compiling gladius v0.9.0 (Q:\PROJECTS\PERSONAL\public\gladius\.worktrees\mcp-conformance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.38s
+     Running tests\mcp_conformance.rs (target\debug\deps\mcp_conformance-e35fe8eb3d7d2343.exe)
+
+running 21 tests
+test discover_contract ... ok
+test modern_cache_directives ... ok
+test removed_handshake_is_method_not_found ... ok
+test resources_list_is_implemented ... ok
+test strict_framing_batch ... ok
+test strict_framing_invalid_jsonrpc ... ok
+test strict_framing_malformed ... ok
+test strict_framing_methodless ... ok
+test strict_framing_non_utf8_is_a_parse_error_and_the_session_survives ... ok
+test strict_framing_scalar ... ok
+test tools_call_close_structured ... ok
+test tools_call_close_versioning ... ok
+test unknown_methods_rejected ... ok
+test tools_list_schemas_annotations ... ok
+test unsupported_meta_version ... ok
+test valid_id_types_echo ... ok
+test tools_input_schemas_allow_root_combinators ... ok
+test unterminated_final_frame_is_answered_then_eof_exits_clean ... ok
+test tools_list_versioning ... ok
+test strict_framing_invalid_id_types ... ok
+test notification_silence_then_discover ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+

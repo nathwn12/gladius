@@ -147,20 +147,20 @@ fn shutdown(c: Client) {
 #[test]
 fn notifications_get_no_reply() {
     let mut c = Client::spawn();
-    let pong = c.result("ping", json!({}));
+    let pong = c.result("server/discover", json!({}));
     assert_eq!(pong, json!({}), "ping replies {{}}");
 
-    c.notify_raw("ping", json!({}));
+    c.notify_raw("server/discover", json!({}));
     c.notify_raw("tools/list", json!({}));
     c.notify_raw("tools/call", json!({"name": "snapshot", "arguments": {}}));
-    c.notify_raw("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.notify_raw("server/discover", json!({"protocolVersion": "2025-06-18"}));
     match c.rx.recv_timeout(Duration::from_secs(2)) {
         Err(mpsc::RecvTimeoutError::Timeout) => {}
         Ok(line) => panic!("notification got a reply: {line}"),
         Err(e) => panic!("stdout closed unexpectedly: {e}"),
     }
 
-    let pong2 = c.result("ping", json!({}));
+    let pong2 = c.result("server/discover", json!({}));
     assert_eq!(pong2, json!({}), "ping replies {{}}");
     shutdown(c);
 }
@@ -168,7 +168,7 @@ fn notifications_get_no_reply() {
 #[test]
 fn evaluate_distinguishes_null_from_undefined() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let null_ev = c.call("evaluate", json!({"expression": "null"}));
     assert!(
@@ -202,7 +202,7 @@ fn evaluate_distinguishes_null_from_undefined() {
 #[test]
 fn snapshot_caps_huge_page_at_source() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let dir = std::env::temp_dir().join(format!(
         "gladius-snapcap-{}-{}",
@@ -256,7 +256,7 @@ fn snapshot_caps_huge_page_at_source() {
 #[test]
 fn password_value_masked_in_snapshot() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let dir = std::env::temp_dir().join(format!(
         "gladius-pwmask-{}-{}",
@@ -354,7 +354,7 @@ fn strict_allow_ignored_aa_fails_a_two_pixel_edge_diff() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let page = dir.join("aa.html");
     std::fs::write(
@@ -440,7 +440,7 @@ fn strict_allow_ignored_aa_fails_a_two_pixel_edge_diff() {
 #[test]
 fn wait_for_hard_deadline() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let t0 = Instant::now();
     let z = c.call(

@@ -132,7 +132,7 @@ fn shutdown(c: Client) {
 
 fn launch_on_fixture() -> Client {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
     c

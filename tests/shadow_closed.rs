@@ -147,7 +147,7 @@ fn ref_for(snapshot_text: &str, needle: &str) -> Option<String> {
 #[test]
 fn closed_shadow_target_is_typed_not_not_found() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
 

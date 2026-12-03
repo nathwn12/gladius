@@ -263,7 +263,7 @@ fn shutdown(c: Client) {
 
 fn launch_on_fixture() -> Client {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
     c
@@ -683,11 +683,11 @@ fn snapshot_structured_blocks() {
 #[test]
 fn capabilities_manifest() {
     let mut c = Client::spawn();
-    let init = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let init = c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
-        init.get("protocolVersion"),
-        Some(&json!("2025-06-18")),
-        "protocolVersion echo"
+        init.get("supportedVersions"),
+        Some(&json!(["2026-07-28"])),
+        "declared revision only"
     );
     assert_eq!(
         init.get("capabilities"),
@@ -729,7 +729,7 @@ fn capabilities_manifest() {
     shutdown(c);
 
     let mut d = Client::spawn_extra(&[("GLADIUS_BACKEND_CAPS", "dom-only")]);
-    let init2 = d.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let init2 = d.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
         init2.get("capabilities"),
         Some(
@@ -892,7 +892,7 @@ fn error_context_exact_args() {
 #[test]
 fn error_typed_arg_failures() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     for (tool, args) in [
         ("navigate", json!({})),
@@ -1006,7 +1006,7 @@ fn error_typed_arg_failures() {
 #[test]
 fn capabilities_invalid_caps() {
     let mut c = Client::spawn_extra(&[("GLADIUS_BACKEND_CAPS", "invalid")]);
-    let init = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let init = c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
         init.get("capabilities"),
         Some(
@@ -1120,7 +1120,7 @@ fn serve_once(body: &'static str) -> u16 {
 #[test]
 fn success_close_fetch_browser_free() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let schemas = schemas_map(&mut c);
     let closed = c.call("close", json!({}));
     assert!(closed.get("isError").is_none(), "close ok: {closed}");
@@ -1778,7 +1778,7 @@ fn transport_and_js_failures_are_typed() {
     let mut ext = External::start();
     let base = ext.base_url();
     let mut c = Client::spawn_extra(&[("GLADIUS_CDP_URL", base.as_str())]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url()}));
     assert!(
         nav.get("isError").is_none(),

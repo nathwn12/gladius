@@ -158,7 +158,7 @@ fn finish(mut c: Client) {
 fn wait_for_expression_resolves_when_value_flips() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/flip.html")}),
@@ -186,7 +186,7 @@ fn wait_for_expression_resolves_when_value_flips() {
 fn wait_for_expression_times_out_typed_when_never_true() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/flip.html")}),

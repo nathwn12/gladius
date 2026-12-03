@@ -197,7 +197,7 @@ fn kill_tree(pid: u32) {
 fn dead_engine_respawns_once_then_types_the_recovery() {
     let mut a = Client::spawn();
     let apid = a.child.id();
-    a.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    a.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = a.call("navigate", json!({"url": fixture_url()}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
     assert_eq!(

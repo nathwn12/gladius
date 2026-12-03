@@ -1,6 +1,6 @@
-//! G1 protocol-truth conformance: strict JSON-RPC + version matrix.
-//! Spawns the `gladius mcp` binary over stdio. No Chromium needed:
-//! only handshake methods, tools/list, and tools/call close are used.
+//! MCP 2026-07-28 protocol-truth conformance: strict JSON-RPC, no handshake.
+//! Spawns the gladius mcp binary over stdio. No Chromium needed: only
+//! discovery, tools/list, resources and tools/call close are used.
 
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
@@ -10,6 +10,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+fn modern_meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    })
+}
 
 struct Client {
     stdin: ChildStdin,
@@ -121,57 +128,18 @@ fn exact_tools_capabilities(caps: &Value) {
     );
 }
 
+/// Changelog major 1: the initialize handshake is gone. Discovery replaces it.
 #[test]
-fn initialize_matrix() {
+fn removed_handshake_is_method_not_found() {
     let mut c = Client::spawn();
-    let r = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
-    assert_eq!(
-        r.get("protocolVersion"),
-        Some(&json!("2025-06-18")),
-        "2025-06-18 echo"
-    );
-    exact_tools_capabilities(r.get("capabilities").expect("capabilities present"));
-    let info = r.get("serverInfo").expect("serverInfo present");
-    assert_eq!(info.get("name"), Some(&json!("gladius")), "server name");
-    assert_eq!(
-        info.get("version").and_then(|v| v.as_str()),
-        Some(env!("CARGO_PKG_VERSION")),
-        "server version"
-    );
-    let instr = r.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
-    assert!(!instr.is_empty(), "instructions non-empty");
-
-    let r = c.result("initialize", json!({"protocolVersion": "2025-11-25"}));
-    assert_eq!(
-        r.get("protocolVersion"),
-        Some(&json!("2025-11-25")),
-        "2025-11-25 echo"
-    );
-    exact_tools_capabilities(r.get("capabilities").expect("capabilities present"));
-
-    let r = c.result("initialize", json!({"protocolVersion": "2026-07-28"}));
-    assert_eq!(
-        r.get("protocolVersion"),
-        Some(&json!("2025-11-25")),
-        "modern negotiates down to latest legacy"
-    );
-    exact_tools_capabilities(r.get("capabilities").expect("capabilities present"));
-    assert!(
-        r.get("resultType").is_none(),
-        "initialize never carries resultType: {r}"
-    );
-
-    let r = c.result("initialize", json!({"protocolVersion": "1999-01-01"}));
-    assert_eq!(
-        r.get("protocolVersion"),
-        Some(&json!("2025-11-25")),
-        "unknown negotiates down to latest legacy"
-    );
-    exact_tools_capabilities(r.get("capabilities").expect("capabilities present"));
-    assert!(
-        r.get("resultType").is_none(),
-        "initialize never carries resultType: {r}"
-    );
+    for m in ["initialize", "notifications/initialized"] {
+        let resp = c.request(m, json!({"_meta": modern_meta()}));
+        assert_eq!(
+            resp.get("error").and_then(|e| e.get("code")),
+            Some(&json!(-32601)),
+            "{m}: {resp}"
+        );
+    }
 }
 
 #[test]
@@ -180,7 +148,7 @@ fn discover_contract() {
     let r = c.result("server/discover", json!({}));
     assert_eq!(
         r.get("supportedVersions"),
-        Some(&json!(["2025-06-18", "2025-11-25", "2026-07-28"])),
+        Some(&json!(["2026-07-28"])),
         "supported versions"
     );
     exact_tools_capabilities(r.get("capabilities").expect("capabilities present"));
@@ -203,10 +171,7 @@ fn discover_contract() {
 #[test]
 fn tools_list_versioning() {
     let mut c = Client::spawn();
-    let modern = c.result(
-        "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
-    );
+    let modern = c.result("tools/list", json!({"_meta": modern_meta()}));
     assert_eq!(
         modern.get("resultType"),
         Some(&json!("complete")),
@@ -219,9 +184,10 @@ fn tools_list_versioning() {
     assert_eq!(tools.len(), 25, "25 tools, got {}", tools.len());
 
     let legacy = c.result("tools/list", json!({}));
-    assert!(
-        legacy.get("resultType").is_none(),
-        "legacy tools/list no resultType: {legacy}"
+    assert_eq!(
+        legacy.get("resultType"),
+        Some(&json!("complete")),
+        "tools/list always carries resultType: {legacy}"
     );
     let tools = legacy
         .get("tools")
@@ -235,7 +201,7 @@ fn tools_call_close_versioning() {
     let mut c = Client::spawn();
     let modern = c.result(
         "tools/call",
-        json!({"name": "close", "arguments": {}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"name": "close", "arguments": {}, "_meta": modern_meta()}),
     );
     assert_eq!(
         modern.get("resultType"),
@@ -248,9 +214,10 @@ fn tools_call_close_versioning() {
     );
 
     let legacy = c.result("tools/call", json!({"name": "close", "arguments": {}}));
-    assert!(
-        legacy.get("resultType").is_none(),
-        "legacy tools/call no resultType: {legacy}"
+    assert_eq!(
+        legacy.get("resultType"),
+        Some(&json!("complete")),
+        "tools/call always carries resultType: {legacy}"
     );
     assert!(
         legacy.get("content").is_some(),
@@ -263,14 +230,14 @@ fn unsupported_meta_version() {
     let mut c = Client::spawn();
     let resp = c.request(
         "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}),
+        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01", "io.modelcontextprotocol/clientCapabilities": {}}}),
     );
     let err = resp.get("error").expect("must be protocol error");
     assert_eq!(err.get("code"), Some(&json!(-32022)), "code -32022: {resp}");
     let data = err.get("data").expect("data present");
     assert_eq!(
         data.get("supported"),
-        Some(&json!(["2025-06-18", "2025-11-25", "2026-07-28"])),
+        Some(&json!(["2026-07-28"])),
         "data.supported: {resp}"
     );
     assert_eq!(
@@ -283,7 +250,7 @@ fn unsupported_meta_version() {
 #[test]
 fn unknown_methods_rejected() {
     let mut c = Client::spawn();
-    for m in ["prompts/list", "logging/setLevel"] {
+    for m in ["prompts/list", "logging/setLevel", "initialize", "ping"] {
         let resp = c.request(m, json!({}));
         let err = resp.get("error").expect("must be protocol error");
         assert_eq!(err.get("code"), Some(&json!(-32601)), "{m} code: {resp}");
@@ -306,10 +273,10 @@ fn resources_list_is_implemented() {
     );
 }
 
-/// Model providers reject a request whose inputSchema ROOT carries a
-/// combinator. Property-level combinators are legal.
+/// Schema 2026-07-28: type object is required at the root; any JSON Schema
+/// 2020-12 keyword may appear alongside it, including oneOf at the root.
 #[test]
-fn tools_input_schemas_have_provider_safe_roots() {
+fn tools_input_schemas_allow_root_combinators() {
     let mut c = Client::spawn();
     let listed = c.result("tools/list", json!({}));
     let tools = listed
@@ -327,12 +294,6 @@ fn tools_input_schemas_have_provider_safe_roots() {
             Some(&json!("object")),
             "{name} inputSchema root type object"
         );
-        for key in ["oneOf", "anyOf", "allOf", "enum", "const", "not"] {
-            assert!(
-                schema.get(key).is_none(),
-                "{name} inputSchema root carries {key}: {schema}"
-            );
-        }
         let props = schema
             .get("properties")
             .and_then(|p| p.as_object())
@@ -347,7 +308,7 @@ fn tools_input_schemas_have_provider_safe_roots() {
 #[test]
 fn strict_framing_batch() {
     let mut c = Client::spawn();
-    c.send_line(r#"[{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}]"#);
+    c.send_line(r#"[{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}]"#);
     let resp = c.recv_timeout(Duration::from_secs(10), "batch");
     let err = resp.get("error").expect("batch must be error");
     assert_eq!(err.get("code"), Some(&json!(-32600)), "batch code: {resp}");
@@ -360,7 +321,7 @@ fn strict_framing_invalid_jsonrpc() {
     let id = c.next_id;
     c.next_id += 1;
     c.send_line(&format!(
-        r#"{{"jsonrpc":"1.0","id":{id},"method":"ping","params":{{}}}}"#
+        r#"{{"jsonrpc":"1.0","id":{id},"method":"server/discover","params":{{}}}}"#
     ));
     let resp = c.recv_timeout(Duration::from_secs(10), "invalid jsonrpc");
     let err = resp.get("error").expect("must be error");
@@ -409,7 +370,7 @@ fn strict_framing_invalid_id_types() {
     for raw in ["true", "{}", "[]"] {
         let mut c = Client::spawn();
         c.send_line(&format!(
-            r#"{{"jsonrpc":"2.0","id":{raw},"method":"ping","params":{{}}}}"#
+            r#"{{"jsonrpc":"2.0","id":{raw},"method":"server/discover","params":{{}}}}"#
         ));
         let resp = c.recv_timeout(Duration::from_secs(10), &format!("invalid id {raw}"));
         let err = resp
@@ -435,7 +396,7 @@ fn strict_framing_invalid_id_types() {
 #[test]
 fn strict_framing_non_utf8_is_a_parse_error_and_the_session_survives() {
     let mut c = Client::spawn();
-    let mut frame = br#"{"jsonrpc":"2.0","id":7,"method":"ping","x":""#.to_vec();
+    let mut frame = br#"{"jsonrpc":"2.0","id":7,"method":"server/discover","x":""#.to_vec();
     frame.push(0x80);
     frame.push(b'"');
     frame.push(b'}');
@@ -444,9 +405,13 @@ fn strict_framing_non_utf8_is_a_parse_error_and_the_session_survives() {
     let err = resp.get("error").expect("non-utf8 frame must be error");
     assert_eq!(err.get("code"), Some(&json!(-32700)), "code: {resp}");
     assert_eq!(resp.get("id"), Some(&json!(null)), "id null: {resp}");
-    let ping = c.request("ping", json!({}));
-    assert!(ping.get("error").is_none(), "session must survive: {ping}");
-    assert_eq!(ping.get("result"), Some(&json!({})), "ping: {ping}");
+    let live = c.request("server/discover", json!({}));
+    assert!(live.get("error").is_none(), "session must survive: {live}");
+    assert_eq!(
+        live.get("result").and_then(|r| r.get("resultType")),
+        Some(&json!("complete")),
+        "discover: {live}"
+    );
 }
 
 #[test]
@@ -463,7 +428,7 @@ fn unterminated_final_frame_is_answered_then_eof_exits_clean() {
     {
         let mut stdin = child.stdin.take().expect("child stdin");
         stdin
-            .write_all(br#"{"jsonrpc":"2.0","id":11,"method":"ping"}"#)
+            .write_all(br#"{"jsonrpc":"2.0","id":11,"method":"server/discover"}"#)
             .expect("write unterminated frame");
         stdin.flush().expect("flush stdin");
     }
@@ -473,7 +438,11 @@ fn unterminated_final_frame_is_answered_then_eof_exits_clean() {
         .expect("read reply");
     let resp: Value = serde_json::from_str(out.trim_end()).expect("reply is json");
     assert_eq!(resp.get("id"), Some(&json!(11)), "id echo: {resp}");
-    assert_eq!(resp.get("result"), Some(&json!({})), "ping result: {resp}");
+    assert_eq!(
+        resp.get("result").and_then(|r| r.get("resultType")),
+        Some(&json!("complete")),
+        "discover result: {resp}"
+    );
     let status = child.wait().expect("child wait");
     assert_eq!(status.code(), Some(0), "clean EOF exit: {status:?}");
 }
@@ -481,7 +450,7 @@ fn unterminated_final_frame_is_answered_then_eof_exits_clean() {
 #[test]
 fn valid_id_types_echo() {
     let mut c = Client::spawn();
-    c.send_line(r#"{"jsonrpc":"2.0","id":"abc-1","method":"ping","params":{}}"#);
+    c.send_line(r#"{"jsonrpc":"2.0","id":"abc-1","method":"server/discover","params":{}}"#);
     let resp = c.recv_timeout(Duration::from_secs(10), "string id");
     assert!(
         resp.get("error").is_none(),
@@ -493,11 +462,11 @@ fn valid_id_types_echo() {
         "string id echo: {resp}"
     );
     assert_eq!(
-        resp.get("result"),
-        Some(&json!({})),
+        resp.get("result").and_then(|r| r.get("resultType")),
+        Some(&json!("complete")),
         "string id result: {resp}"
     );
-    c.send_line(r#"{"jsonrpc":"2.0","id":42,"method":"ping","params":{}}"#);
+    c.send_line(r#"{"jsonrpc":"2.0","id":42,"method":"server/discover","params":{}}"#);
     let resp = c.recv_timeout(Duration::from_secs(10), "numeric id");
     assert!(
         resp.get("error").is_none(),
@@ -505,8 +474,8 @@ fn valid_id_types_echo() {
     );
     assert_eq!(resp.get("id"), Some(&json!(42)), "numeric id echo: {resp}");
     assert_eq!(
-        resp.get("result"),
-        Some(&json!({})),
+        resp.get("result").and_then(|r| r.get("resultType")),
+        Some(&json!("complete")),
         "numeric id result: {resp}"
     );
 }
@@ -611,10 +580,7 @@ fn assert_tool_schemas(listed: &Value, label: &str) {
 #[test]
 fn tools_list_schemas_annotations() {
     let mut c = Client::spawn();
-    let modern = c.result(
-        "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
-    );
+    let modern = c.result("tools/list", json!({"_meta": modern_meta()}));
     assert_tool_schemas(&modern, "modern");
     let legacy = c.result("tools/list", json!({}));
     assert_tool_schemas(&legacy, "legacy");
@@ -625,7 +591,7 @@ fn tools_call_close_structured() {
     let mut c = Client::spawn();
     let modern = c.result(
         "tools/call",
-        json!({"name": "close", "arguments": {}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"name": "close", "arguments": {}, "_meta": modern_meta()}),
     );
     assert_eq!(
         modern.get("resultType"),
@@ -647,9 +613,10 @@ fn tools_call_close_structured() {
     );
 
     let legacy = c.result("tools/call", json!({"name": "close", "arguments": {}}));
-    assert!(
-        legacy.get("resultType").is_none(),
-        "legacy close no resultType: {legacy}"
+    assert_eq!(
+        legacy.get("resultType"),
+        Some(&json!("complete")),
+        "close always carries resultType: {legacy}"
     );
     assert!(legacy.get("isError").is_none(), "legacy close ok: {legacy}");
     let ltext = legacy
@@ -667,63 +634,60 @@ fn tools_call_close_structured() {
 }
 
 #[test]
-fn notification_silence_then_ping() {
+fn notification_silence_then_discover() {
     let mut c = Client::spawn();
-    c.send_line(r#"{"jsonrpc":"2.0","method":"ping","params":{}}"#);
+    c.send_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     let got = c.try_recv(Duration::from_secs(2));
-    assert!(got.is_none(), "notification must be silent, got {got:?}");
-    let pong = c.result("ping", json!({}));
-    assert_eq!(pong, json!({}), "ping replies {{}}");
+    assert!(
+        got.is_none(),
+        "removed notification must be silent, got {got:?}"
+    );
+    let discover = c.result("server/discover", json!({"_meta": modern_meta()}));
+    assert_eq!(
+        discover.get("resultType"),
+        Some(&json!("complete")),
+        "discover: {discover}"
+    );
 }
 
-/// OpenCode 2.4.1 rejects a modern result that omits the cache directives.
-/// Contract (verified by Hand): modern `tools/list` and `server/discover`
-/// carry exactly `ttlMs: 0` and `cacheScope: "private"`. Legacy `tools/list`
-/// and `tools/call` keep their current shape.
+/// server/utilities/caching: complete results of server/discover, tools/list,
+/// resources/list and resources/read carry ttlMs >= 0 and cacheScope; a
+/// tools/call result is not cacheable and carries no hints.
 #[test]
 fn modern_cache_directives() {
     let mut c = Client::spawn();
-
-    let modern = c.result(
-        "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+    let discover = c.result("server/discover", json!({"_meta": modern_meta()}));
+    let list = c.result("tools/list", json!({"_meta": modern_meta()}));
+    let resources = c.result("resources/list", json!({"_meta": modern_meta()}));
+    let read = c.result(
+        "resources/read",
+        json!({"uri": "skill://sessions/SKILL.md", "_meta": modern_meta()}),
     );
-    assert_eq!(
-        modern.get("ttlMs"),
-        Some(&json!(0)),
-        "modern tools/list ttlMs:0: {modern}"
-    );
-    assert_eq!(
-        modern.get("cacheScope"),
-        Some(&json!("private")),
-        "modern tools/list cacheScope:private: {modern}"
-    );
-
-    let discover = c.result("server/discover", json!({}));
-    assert_eq!(
-        discover.get("ttlMs"),
-        Some(&json!(0)),
-        "server/discover ttlMs:0: {discover}"
-    );
-    assert_eq!(
-        discover.get("cacheScope"),
-        Some(&json!("private")),
-        "server/discover cacheScope:private: {discover}"
-    );
-
-    let legacy = c.result("tools/list", json!({}));
-    assert!(
-        legacy.get("ttlMs").is_none(),
-        "legacy tools/list keeps no ttlMs: {legacy}"
-    );
-    assert!(
-        legacy.get("cacheScope").is_none(),
-        "legacy tools/list keeps no cacheScope: {legacy}"
-    );
-
+    for (method, result) in [
+        ("server/discover", &discover),
+        ("tools/list", &list),
+        ("resources/list", &resources),
+        ("resources/read", &read),
+    ] {
+        assert_eq!(
+            result.get("resultType"),
+            Some(&json!("complete")),
+            "{method}: {result}"
+        );
+        assert_eq!(
+            result.get("ttlMs"),
+            Some(&json!(0)),
+            "{method} ttlMs:0: {result}"
+        );
+        assert_eq!(
+            result.get("cacheScope"),
+            Some(&json!("private")),
+            "{method} cacheScope:private: {result}"
+        );
+    }
     let call = c.result(
         "tools/call",
-        json!({"name": "close", "arguments": {}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"name": "close", "arguments": {}, "_meta": modern_meta()}),
     );
     assert!(
         call.get("ttlMs").is_none(),

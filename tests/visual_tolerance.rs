@@ -165,7 +165,7 @@ fn open(tag: &str, html: &str, width: i64, height: i64) -> (Client, PathBuf, Pat
     let vdir = dir.join("visual");
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir.to_string_lossy())]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let page = dir.join("page.html");
     std::fs::write(&page, html).expect("write page");
     let nav = c.call("navigate", json!({"url": file_url(&page)}));

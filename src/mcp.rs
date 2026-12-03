@@ -12,10 +12,6 @@ use tokio::task::JoinHandle;
 use crate::browser::Browser;
 use crate::tools::{self, ToolCode, ToolReason};
 
-/// G1 version matrix.
-const LEGACY_1: &str = "2025-06-18";
-const LEGACY_2: &str = "2025-11-25";
-const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 
 /// Cap on concurrent in-flight `tools/call` tasks. Past this the server
@@ -98,21 +94,51 @@ fn cancelled_result(tool: &str) -> Value {
 const MAX_REGISTRY_ENTRIES: usize = 1024;
 
 fn supported_versions() -> Value {
-    json!([LEGACY_1, LEGACY_2, MODERN])
+    json!([MODERN])
 }
 
 fn is_supported(v: &str) -> bool {
-    v == LEGACY_1 || v == LEGACY_2 || v == MODERN
+    v == MODERN
 }
 
-fn is_legacy(v: &str) -> bool {
-    v == LEGACY_1 || v == LEGACY_2
+/// Basic > General fields > _meta: protocolVersion and clientCapabilities are
+/// required on every request; a declared but incomplete _meta is malformed and
+/// gets -32602. An absent _meta is an earlier-protocol caller.
+fn incomplete_meta(id: &Value, req: &Value) -> Option<Value> {
+    let meta = req.get("params")?.get("_meta")?.as_object()?;
+    let missing = if meta
+        .get("io.modelcontextprotocol/protocolVersion")
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        "io.modelcontextprotocol/protocolVersion"
+    } else if meta
+        .get("io.modelcontextprotocol/clientCapabilities")
+        .and_then(Value::as_object)
+        .is_none()
+    {
+        "io.modelcontextprotocol/clientCapabilities"
+    } else {
+        return None;
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id,
+        "error": {"code": -32602, "message": "invalid params",
+                  "data": {"missing": missing}}}))
 }
 
-fn negotiate(client: Option<&str>) -> String {
-    match client {
-        Some(v) if is_legacy(v) => v.to_string(),
-        _ => LATEST_LEGACY.to_string(),
+/// Changelog major 8: every result carries resultType complete.
+fn mark_complete(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("resultType".to_string(), json!("complete"));
+    }
+}
+
+/// server/utilities/caching: complete results of discover, tools/list,
+/// resources/list and resources/read carry ttlMs and cacheScope.
+fn cache_hints(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("ttlMs".to_string(), json!(0));
+        obj.insert("cacheScope".to_string(), json!("private"));
     }
 }
 
@@ -911,7 +937,10 @@ async fn dispatch_call(
             return;
         }
     }
-    let modern = requested.as_deref() == Some(MODERN);
+    if let Some(err) = incomplete_meta(&id, &req) {
+        let _ = send_resp(tx, err);
+        return;
+    }
     let params = req.get("params").cloned().unwrap_or(json!({}));
     let name = params
         .get("name")
@@ -1080,11 +1109,7 @@ async fn dispatch_call(
         let outcome = tokio::time::timeout_at(deadline, work.handle()).await;
         let resp_opt = match outcome {
             Ok(Ok(Ok(mut result))) => {
-                if modern {
-                    if let Some(obj) = result.as_object_mut() {
-                        obj.insert("resultType".to_string(), json!("complete"));
-                    }
-                }
+                mark_complete(&mut result);
                 Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
             }
             Ok(Ok(Err(_))) | Ok(Err(_)) => Some(panic_response(&id)),
@@ -1159,21 +1184,10 @@ async fn handle_fast(req: &Value, _browser: &Arc<Browser>) -> Option<Value> {
                     "data": {"supported": supported_versions(), "requested": v}}}));
         }
     }
-    let modern = requested.as_deref() == Some(MODERN);
+    if let Some(err) = incomplete_meta(&id, req) {
+        return Some(err);
+    }
     match method.as_str() {
-        "initialize" => {
-            let client_ver = req
-                .get("params")
-                .and_then(|p| p.get("protocolVersion"))
-                .and_then(|v| v.as_str());
-            let ver = negotiate(client_ver);
-            Some(json!({"jsonrpc": "2.0", "id": id, "result": {
-                "protocolVersion": ver,
-                "capabilities": capabilities(),
-                "serverInfo": server_info(),
-                "instructions": instructions()
-            }}))
-        }
         "server/discover" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {
             "supportedVersions": supported_versions(),
             "capabilities": capabilities(),
@@ -1183,25 +1197,22 @@ async fn handle_fast(req: &Value, _browser: &Arc<Browser>) -> Option<Value> {
             "ttlMs": 0,
             "cacheScope": "private"
         }})),
-        "notifications/initialized" => None, // notification: no reply
-        "notifications/cancelled" => None,   // handled in the read loop; never a reply
-        "ping" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+        "notifications/cancelled" => None, // handled in the read loop; never a reply
         "tools/list" => {
             let mut result = crate::tools::list();
-            if modern {
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("resultType".to_string(), json!("complete"));
-                    obj.insert("ttlMs".to_string(), json!(0));
-                    obj.insert("cacheScope".to_string(), json!("private"));
-                }
-            }
+            mark_complete(&mut result);
+            cache_hints(&mut result);
             Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
         }
         // The capability is advertised, so the method must answer (an empty
         // set is valid); -32601 here kills clients that honour capabilities.
         // Skill resources are enumerated by skills/list and read by resources/read.
-        "resources/list" => Some(json!({"jsonrpc": "2.0", "id": id,
-            "result": {"resources": []}})),
+        "resources/list" => {
+            let mut result = json!({"resources": []});
+            mark_complete(&mut result);
+            cache_hints(&mut result);
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        }
         "skills/list" => {
             let mut skills: Vec<Value> = SKILLS.iter().map(skill_object).collect();
             skills.sort_by_key(|v| {
@@ -1250,17 +1261,16 @@ async fn handle_fast(req: &Value, _browser: &Arc<Browser>) -> Option<Value> {
                     } else {
                         "text/plain"
                     };
-                    if let Ok(text) = std::str::from_utf8(file.bytes) {
-                        Some(json!({"jsonrpc": "2.0", "id": id, "result": {
-                            "contents": [{"uri": uri, "mimeType": mime, "text": text}]
-                        }}))
+                    let mut result = if let Ok(text) = std::str::from_utf8(file.bytes) {
+                        json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
                     } else {
                         use base64::Engine;
                         let b64 = base64::engine::general_purpose::STANDARD.encode(file.bytes);
-                        Some(json!({"jsonrpc": "2.0", "id": id, "result": {
-                            "contents": [{"uri": uri, "mimeType": "application/octet-stream", "blob": b64}]
-                        }}))
-                    }
+                        json!({"contents": [{"uri": uri, "mimeType": "application/octet-stream", "blob": b64}]})
+                    };
+                    mark_complete(&mut result);
+                    cache_hints(&mut result);
+                    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
                 }
                 None => Some(json!({"jsonrpc": "2.0", "id": id,
                     "error": {"code": -32602, "message": "invalid params"}})),

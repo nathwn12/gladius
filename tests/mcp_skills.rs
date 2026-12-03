@@ -100,7 +100,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn skills_capability_and_list() {
     let mut c = Client::spawn();
-    let r = c.result("initialize", json!({"protocolVersion": "2025-11-25"}));
+    let r = c.result("server/discover", json!({}));
     let caps = r.get("capabilities").expect("caps");
     assert!(
         caps.get("resources").is_some(),
@@ -177,7 +177,7 @@ fn skills_capability_and_list() {
 #[test]
 fn skills_get_and_resources_read() {
     let mut c = Client::spawn();
-    let _ = c.result("initialize", json!({"protocolVersion": "2025-11-25"}));
+    let _ = c.result("server/discover", json!({}));
 
     let r = c.result("skills/get", json!({"uri": "skill://sessions/SKILL.md"}));
     assert_eq!(

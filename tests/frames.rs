@@ -262,7 +262,7 @@ fn mev(c: &mut Client, expr: &str) -> Value {
 fn launch_on_frames() -> (Client, String) {
     let port = serve(false);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/frames.html")}),
@@ -587,7 +587,7 @@ fn cross_site_frame_click_lands_not_main() {
     let port = serve(false);
     let xport = serve(true);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/frames.html")}),
@@ -672,7 +672,7 @@ fn oopif_mapped_session_click_lands() {
     let port = serve(false);
     let xport = serve(true);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/frames.html")}),
@@ -828,7 +828,7 @@ fn frame_parent_overlay_is_occluded() {
 fn launch_on_nested() -> (Client, String, String) {
     let port = serve(false);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/frames_nested.html")}),

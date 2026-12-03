@@ -137,7 +137,7 @@ fn serve_404() -> u16 {
 #[test]
 fn navigate_does_not_fabricate_status() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let port = serve_404();
     let url = format!("http://127.0.0.1:{port}/missing-thing");

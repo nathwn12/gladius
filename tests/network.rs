@@ -186,7 +186,7 @@ fn entries_of(v: &Value) -> Vec<Value> {
 fn network_captures_fetch_xhr_and_subresource() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/net.html")}),

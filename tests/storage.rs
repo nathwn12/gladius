@@ -166,7 +166,7 @@ fn cookie_by_name<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
 fn launch_on_storage() -> (Client, String) {
     let port = serve_file("storage.html");
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url = format!("http://127.0.0.1:{port}/storage.html");
     let nav = c.call("navigate", json!({"url": url}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
@@ -275,7 +275,7 @@ fn save_load_roundtrip_across_sessions() {
     }
     finish(c);
     let mut c2 = Client::spawn();
-    c2.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c2.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c2.call("navigate", json!({"url": url}));
     assert!(nav.get("isError").is_none(), "re-navigate ok: {nav}");
     let empty = c2.call("storage", json!({"action": "get", "scope": "all"}));
@@ -554,7 +554,7 @@ fn invalid_inputs_change_nothing() {
 fn two_origins_page_scoped_vs_allsites() {
     let port = serve_file("storage.html");
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let url_a = format!("http://127.0.0.1:{port}/storage.html");
     let url_b = format!("http://localhost:{port}/storage.html");
     let nav = c.call("navigate", json!({"url": url_a}));
@@ -673,7 +673,7 @@ fn attach_clear_confirm_optional() {
         return;
     }
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let r = c.call(
         "storage",
         json!({"action": "clear", "scope": "cookies", "allSites": true}),

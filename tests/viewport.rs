@@ -165,7 +165,7 @@ fn shutdown(c: Client) {
 #[test]
 fn viewport_override_readback_reset_and_new_tab() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let listed = c.result("tools/list", json!({}));
     let tools = listed
@@ -266,7 +266,7 @@ fn viewport_override_readback_reset_and_new_tab() {
 #[test]
 fn viewport_handler_models_reset_branches() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let listed = c.result("tools/list", json!({}));
     let vp = listed
         .get("tools")

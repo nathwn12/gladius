@@ -167,7 +167,7 @@ fn hist_url(c: &mut Client, action: &str) -> Value {
 fn history_walks_back_forward_and_reloads() {
     let port = serve();
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     for page in ["h1.html", "h2.html", "h3.html"] {
         let nav = c.call(
             "navigate",

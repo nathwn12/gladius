@@ -360,7 +360,7 @@ fn engine_parentage() -> Vec<(u32, u32)> {
 const DATA_URL: &str = "data:text/html,<html><head><title>AttachTitle</title></head><body><h1>ATTACH_MARKER_9z7x</h1><button id='b' onclick=\"this.textContent='CLICKED_OK'\">GO</button><input type=file id='f'></body></html>";
 
 fn assert_initialize(c: &mut Client, want_backend: &str, want_caps: &str) {
-    let init = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let init = c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
         init.get("serverInfo").and_then(|s| s.get("name")),
         Some(&json!("gladius")),
@@ -548,7 +548,7 @@ fn dom_only_refuses_screenshot_but_keeps_dom_tools() {
 fn initialize_reports_default_backend_without_launching() {
     let mut c = Client::spawn_with_env(&[]);
     assert_initialize(&mut c, "chromium", "render");
-    let pong = c.result("ping", json!({}));
+    let pong = c.result("server/discover", json!({}));
     assert_eq!(pong, json!({}), "ping replies {{}}");
     shutdown(c);
 }

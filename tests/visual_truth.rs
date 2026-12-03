@@ -216,7 +216,7 @@ fn compare_separates_identity_from_tolerance() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let page = dir.join("text.html");
     std::fs::write(
@@ -279,7 +279,7 @@ fn aa_suppression_is_opt_in() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let page = dir.join("aa.html");
     std::fs::write(
@@ -348,7 +348,7 @@ fn mask_coverage_is_reported_and_warns() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let page = dir.join("mask.html");
     std::fs::write(
@@ -459,7 +459,7 @@ fn settle_timeout_is_a_field() {
     .expect("write settle fixture");
 
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     goto(&mut c, &page, 400, 300);
 
     let shot = c.call("screenshot", json!({"deterministic": true}));
@@ -589,7 +589,7 @@ fn fonts_report_pending_not_silent() {
     .expect("write slow font fixture");
 
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     goto(&mut c, &slow, 400, 200);
 
     let shot = c.call("screenshot", json!({"deterministic": true}));
@@ -673,7 +673,7 @@ fn environment_fingerprint_names_every_axis() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let page = dir.join("env.html");
     std::fs::write(
@@ -756,7 +756,7 @@ fn environment_fingerprint_names_every_axis() {
 fn baselines_do_not_default_into_the_cwd() {
     let cwd = scratch("s24-cwd");
     let mut c = Client::spawn_full(&[], &["GLADIUS_VISUAL_DIR"], Some(&cwd));
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let list = c.call_ok("visual", json!({"action": "list"}));
     let dir = list
         .get("dir")
@@ -800,7 +800,7 @@ fn baselines_do_not_default_into_the_cwd() {
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c =
         Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s), ("GLADIUS_VISUAL_CAP", "2")]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let page = dir.join("page.html");
     std::fs::write(
         &page,
@@ -895,7 +895,7 @@ fn byproduct_shaped_baseline_name_is_refused_typed() {
     std::fs::create_dir_all(&vdir).expect("visual dir");
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let page = dir.join("ns.html");
     std::fs::write(
         &page,
@@ -968,7 +968,7 @@ fn a_baseline_in_the_byproduct_namespace_is_counted_and_never_aged_out() {
     let vdir_s = vdir.to_string_lossy().to_string();
     let mut c =
         Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s), ("GLADIUS_VISUAL_CAP", "4")]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let white = dir.join("white.html");
     std::fs::write(
         &white,

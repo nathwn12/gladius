@@ -211,7 +211,7 @@ fn realms_target_scoped_evaluate() {
     let port = serve_fixtures(false);
     let xport = serve_fixtures(true);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     let nav = c.call(
         "navigate",
@@ -359,7 +359,7 @@ fn realms_target_scoped_evaluate() {
 #[test]
 fn unknown_arguments_are_rejected_loudly() {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
 
     for (tool, args) in [
         ("evaluate", json!({"expression": "1+1", "bogus": 1})),
@@ -413,7 +413,7 @@ fn unknown_arguments_are_rejected_loudly() {
 fn targets_select_pages_and_refuses_workers() {
     let port = serve_fixtures(false);
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": format!("http://127.0.0.1:{port}/realms.html")}),

@@ -288,7 +288,7 @@ fn ping_during_long_call() {
     c.wait_for(json!(1), 5000);
     std::thread::sleep(Duration::from_millis(300));
     let t0 = Instant::now();
-    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}));
     let pong = c.wait_id(&json!(2), Duration::from_secs(1), "ping during wait");
     let ping_dt = t0.elapsed();
     assert!(pong.get("error").is_none(), "ping must not error: {pong}");
@@ -326,7 +326,7 @@ fn cancelled_call_answers_with_a_typed_cancel() {
     );
     assert_cancel_answer(&answer, &json!(1), "cancelled wait");
     let t0 = Instant::now();
-    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}));
     let pong = c.wait_id(&json!(2), Duration::from_secs(2), "ping after cancel");
     assert_eq!(pong.get("result"), Some(&json!({})), "ping ok: {pong}");
     assert!(
@@ -440,7 +440,7 @@ fn duplicate_id_fast_method_single_response() {
     let t0 = Instant::now();
     c.wait_for(json!(77), 400);
     std::thread::sleep(Duration::from_millis(50));
-    c.send(&json!({"jsonrpc": "2.0", "id": 77, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 77, "method": "server/discover", "params": {}}));
     std::thread::sleep(Duration::from_millis(600));
     let got = c.drain_stamped(t0 + Duration::from_secs(3));
     assert_eq!(got.len(), 1, "exactly one frame for reused id 77: {got:?}");
@@ -464,7 +464,7 @@ fn invalid_id_cancel_frame_rejected_call_survives() {
         "params": {"requestId": 77}}),
     );
     std::thread::sleep(Duration::from_millis(600));
-    c.send(&json!({"jsonrpc": "2.0", "id": 88, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 88, "method": "server/discover", "params": {}}));
     let got = c.drain(t0 + Duration::from_secs(3) - Instant::now());
     assert_eq!(
         got.len(),
@@ -508,7 +508,7 @@ fn invalid_version_cancel_frame_rejected_call_survives() {
         &json!({"jsonrpc": "1.0", "id": 2, "method": "notifications/cancelled",
         "params": {"requestId": 1}}),
     );
-    c.send(&json!({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover", "params": {}}));
     let got = c.drain(Duration::from_secs(5));
     let _ = t0;
     assert_eq!(
@@ -588,7 +588,7 @@ fn many_cancels_then_healthy_and_id_reuse() {
     c.wait_for(json!(2000), 100);
     let r = c.wait_id(&json!(2000), Duration::from_secs(5), "reused id answers");
     assert!(r.get("error").is_none(), "id reuse ok: {r}");
-    c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}));
     let pong = c.wait_id(&json!(1), Duration::from_secs(2), "ping");
     assert_eq!(pong.get("result"), Some(&json!({})), "ping ok: {pong}");
 }
@@ -623,7 +623,8 @@ fn writer_death_exits_cleanly_no_panic() {
             }
         }
     });
-    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}).to_string();
+    let ping =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}).to_string();
     writeln!(stdin, "{ping}").expect("write ping");
     stdin.flush().expect("flush ping");
     let end = Instant::now() + Duration::from_secs(8);
@@ -679,7 +680,7 @@ fn pre_start_cancel_answers_the_cancelled_call() {
         got.is_empty(),
         "a cancel for an unknown id answers nothing: {got:?}"
     );
-    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}));
     let pong = c.wait_id(&json!(2), Duration::from_secs(2), "ping");
     assert_eq!(pong.get("result"), Some(&json!({})), "ping ok: {pong}");
 }
@@ -749,7 +750,7 @@ fn result_type_preserved_after_dispatch_rewrite() {
         result.get("resultType").is_none(),
         "legacy tools/list no resultType: {legacy}"
     );
-    c.send(&json!({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}}));
+    c.send(&json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover", "params": {}}));
     let pong = c.wait_id(&json!(3), Duration::from_secs(10), "ping");
     assert_eq!(pong.get("result"), Some(&json!({})), "ping: {pong}");
 }

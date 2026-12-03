@@ -350,7 +350,7 @@ fn schema_conformance_all_tools() {
     let dir = tempfile::tempdir().expect("tempdir");
     let vdir = dir.path().join("visual").to_string_lossy().to_string();
     let mut c = Client::spawn_extra(&[("GLADIUS_VISUAL_DIR", vdir.as_str())]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let listed = c.result("tools/list", json!({}));
     let tools = listed
         .get("tools")

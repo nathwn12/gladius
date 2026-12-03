@@ -134,7 +134,7 @@ fn shutdown(c: Client) {
 
 fn launch_on_ax() -> Client {
     let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url("ax.html")}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
     let w = c.call("wait_for", json!({"selector": "#ax-frame", "ms": 10000}));

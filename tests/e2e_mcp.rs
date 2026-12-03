@@ -80,12 +80,6 @@ impl Client {
         resp
     }
 
-    fn notify(&mut self, method: &str) {
-        let frame = json!({"jsonrpc": "2.0", "method": method});
-        writeln!(self.stdin, "{frame}").expect("write stdin");
-        self.stdin.flush().expect("flush stdin");
-    }
-
     fn result(&mut self, method: &str, params: Value) -> Value {
         let resp = self.request(method, params);
         assert!(
@@ -135,18 +129,17 @@ fn serve_once(body: &'static str) -> u16 {
 fn e2e_mcp_fixture_flow() {
     let mut c = Client::spawn();
 
-    let init = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let init = c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
-        init.get("protocolVersion"),
-        Some(&json!("2025-06-18")),
-        "protocolVersion echo"
+        init.get("supportedVersions"),
+        Some(&json!(["2026-07-28"])),
+        "declared revision only"
     );
     assert_eq!(
         init.get("serverInfo").and_then(|s| s.get("name")),
         Some(&json!("gladius")),
         "serverInfo"
     );
-    c.notify("notifications/initialized");
 
     let listed = c.result("tools/list", json!({}));
     let names: Vec<String> = listed
@@ -178,7 +171,7 @@ fn e2e_mcp_fixture_flow() {
     }
     assert!(names.len() >= 8, ">=8 tools");
 
-    let pong = c.result("ping", json!({}));
+    let pong = c.result("server/discover", json!({}));
     assert_eq!(pong, json!({}), "ping replies {{}}");
 
     let url = fixture_url();

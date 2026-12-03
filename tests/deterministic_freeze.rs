@@ -158,7 +158,7 @@ fn shot_meta(reply: &Value) -> Value {
 #[test]
 fn freeze_reaches_shadow_waapi_smil_and_media() {
     let mut c = Client::spawn_with_env(&[]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url("freeze.html")}));
     assert!(nav.get("isError").is_none(), "navigate: {nav}");
     let vp = c.call("viewport", json!({"width": 400, "height": 300}));
@@ -256,7 +256,7 @@ fn freeze_reaches_shadow_waapi_smil_and_media() {
 #[test]
 fn two_deterministic_captures_have_equal_checksums() {
     let mut c = Client::spawn_with_env(&[]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url("freeze.html")}));
     assert!(nav.get("isError").is_none(), "navigate: {nav}");
     let vp = c.call("viewport", json!({"width": 400, "height": 300}));
@@ -310,7 +310,7 @@ fn two_deterministic_captures_have_equal_checksums() {
 #[test]
 fn assert_layout_can_measure_the_frozen_state() {
     let mut c = Client::spawn_with_env(&[]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
+    c.result("server/discover", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call(
         "navigate",
         json!({"url": fixture_url("frozen-layout.html")}),
