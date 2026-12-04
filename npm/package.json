@@ -1,6 +1,6 @@
 {
   "name": "gladius-mcp",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "A stdio MCP server that drives a pinned headless browser over CDP with typed tools.",
   "keywords": ["opencode", "mcp", "mcp-server", "model-context-protocol", "browser-automation", "cdp", "chrome-devtools-protocol", "headless-browser", "ai-agents", "rust", "headless-chrome", "web-testing"],
   "license": "MIT",
@@ -16,7 +16,7 @@
     "gladius-mcp": "./bin/gladius-mcp.js"
   },
   "scripts": {
-    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.9.0');process.exit(1)}\""
+    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.9.1');process.exit(1)}\""
   },
   "files": [
     "bin/",

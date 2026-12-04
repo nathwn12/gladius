@@ -440,11 +440,10 @@ fn a_wedged_critical_call_returns_typed_timeout_and_frees_the_lock() {
     panic!("server did not exit after stdin EOF");
 }
 
-/// S2.3 (b): a `notifications/cancelled` during a deterministic capture is
-/// answered in under 2 s with `cancelled`/`client_cancelled`, while the page's
-/// viewport override is still restored afterwards.
+/// S2.3 (b): a `notifications/cancelled` during a deterministic capture gets
+/// no response, while the page's viewport override is still restored.
 #[test]
-fn cancelled_call_answers_promptly() {
+fn cancelled_call_is_silent() {
     const STATE: &str = "[window.innerWidth, window.innerHeight, \
         document.getElementById('__gladius_deterministic') === null]";
     let dir = scratch("cancel");
@@ -467,23 +466,16 @@ fn cancelled_call_answers_promptly() {
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 10}}),
     );
-    let t0 = Instant::now();
-    let answer = c.wait_id(&json!(10), Duration::from_secs(10), "cancelled capture");
-    let latency = t0.elapsed();
+    let mut unexpected = Vec::new();
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        if let Some(v) = c.next(end.saturating_duration_since(Instant::now())) {
+            unexpected.push(v);
+        }
+    }
     assert!(
-        latency < Duration::from_secs(2),
-        "the cancel was answered in {latency:?} (must be under 2 s)"
-    );
-    let result = answer.get("result").cloned().unwrap_or(Value::Null);
-    assert_eq!(
-        code_of(&result),
-        "cancelled",
-        "the cancel answer is typed cancelled: {answer}"
-    );
-    assert_eq!(
-        reason_of(&result),
-        "client_cancelled",
-        "the reason is client_cancelled: {answer}"
+        unexpected.is_empty(),
+        "a cancellation notification must not answer: {unexpected:?}"
     );
 
     let state = c.call("evaluate", json!({"expression": STATE}));

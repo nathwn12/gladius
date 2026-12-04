@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-05
+
+### Fixed
+
+- An unknown MCP tool name now returns JSON-RPC `-32602` (invalid params) instead of a method-level error.
+- An unsupported MCP protocol version now returns JSON-RPC `-32602` with the same typed contract.
+- `notifications/cancelled` is a notification: the server no longer emits a response for it, and the dead cancellation-response code path is removed.
+- npm README fixes: a resolvable Windows x64 badge, explicit global-install and npm 12 script-policy wording, an authoritative `TOOL_COUNT` reference, accurate Windows 10/11 runtime and launcher requirements, and working repository/licence links.
+
 ## [0.9.0] - 2026-11-30
 
 ### Added
