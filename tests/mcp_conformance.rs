@@ -266,7 +266,7 @@ fn unsupported_meta_version() {
         json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}),
     );
     let err = resp.get("error").expect("must be protocol error");
-    assert_eq!(err.get("code"), Some(&json!(-32022)), "code -32022: {resp}");
+    assert_eq!(err.get("code"), Some(&json!(-32602)), "code -32602: {resp}");
     let data = err.get("data").expect("data present");
     assert_eq!(
         data.get("supported"),
@@ -277,6 +277,28 @@ fn unsupported_meta_version() {
         data.get("requested"),
         Some(&json!("2099-01-01")),
         "data.requested: {resp}"
+    );
+}
+
+#[test]
+fn unknown_tool_is_invalid_params() {
+    let mut c = Client::spawn();
+    let resp = c.request(
+        "tools/call",
+        json!({"name": "nonexistent_tool_xyz", "arguments": {}}),
+    );
+    let err = resp
+        .get("error")
+        .expect("an unknown tool must be a protocol error: {resp}");
+    assert_eq!(err.get("code"), Some(&json!(-32602)), "code -32602: {resp}");
+    let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
+    assert!(
+        msg.contains("Unknown tool"),
+        "message names the tool: {resp}"
+    );
+    assert!(
+        resp.get("result").is_none(),
+        "no result on an error: {resp}"
     );
 }
 

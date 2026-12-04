@@ -3,7 +3,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/gladius-mcp"><img src="https://img.shields.io/npm/v/gladius-mcp" alt="npm version" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows--64bit-2b3137" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="Windows x64" />
   <img src="https://img.shields.io/badge/tools-25-brightgreen" alt="25 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence" />
 </p>
@@ -43,19 +43,21 @@ opencode mcp list
 npx -y gladius-mcp --doctor
 ```
 
-`opencode mcp list` reports `gladius` after a restart. `--doctor` is an offline check: it prints the manifest and resolved cache paths and exits 0 without starting the server or downloading anything. On the first tool call the launcher provisions the runtime bundled in this tarball and the pinned browser from Google, verifying both by sha256 before reuse. npm is the release; there is no GitHub Release page to visit. Global *npm installs* are refused by `preinstall` — `--global` above configures OpenCode, it does not npm-install the package globally.
+`opencode mcp list` reports `gladius` after a restart. `--doctor` is an offline check: it prints the manifest and resolved cache paths and exits 0 without starting the server or downloading anything. On the first tool call the launcher provisions the runtime bundled in this tarball and the pinned browser from Google, verifying both by sha256 before reuse. npm is the release: there are no published GitHub Releases.
+
+Global npm installs are not supported: `preinstall` refuses them, and on npm 12 and newer dependency install scripts are blocked by default, so `npm install -g` can still place the files - use `npx` either way. The `--global` flag above writes OpenCode's global config; it does not npm-install the package globally.
 
 npx resolves the published latest by default. Pin an exact version only after checking that its published tarball contains `bin/gladius-v<version>-windows-x86_64.zip`: npm versions are immutable, so versions published before the runtime was bundled cannot gain it and are unsupported (their recorded manifest URL points at an empty Releases page and may 404).
 
 ## Tools
 
-Twenty-five tools over one stdio connection: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
+Twenty-five tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.rs`: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
 
 ## Compatibility
 
 Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, and `close` detaches only its own session. Headless only — gladius never opens a visible window.
 
-Runtime: Windows x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). Node.js >= 22.14.0 is required for the launcher. Fetching the browser on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary to skip that fetch.
+Runtime: Windows 10/11 x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). The launcher needs Node.js >= 22.14.0 and an MCP client that speaks stdio. Fetching the browser on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary to skip that fetch.
 
 ## Status
 
@@ -65,5 +67,5 @@ Runtime: Windows x64 only; other platforms are refused at startup (`GLADIUS_MCP_
 
 - [Issues](https://github.com/nathwn12/gladius/issues)
 - [Version tags](https://github.com/nathwn12/gladius/tags) (history markers only; npm is the release)
-- [Repository and contributing](https://github.com/nathwn12/gladius#readme)
-- [MIT licence](LICENSE)
+- [Repository README](https://github.com/nathwn12/gladius#readme)
+- [MIT licence](https://github.com/nathwn12/gladius/blob/main/LICENSE)

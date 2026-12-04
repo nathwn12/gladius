@@ -255,31 +255,11 @@ fn assert_window(resps: &[Value], forbidden: &Value, allowed: &[Value], what: &s
     }
 }
 
-/// S2.3: a client cancel is answered immediately with a typed tool result
-/// (`cancelled`/`client_cancelled`) for the cancelled request id. Silence was
-/// the 0.7.x behaviour and is no longer the contract.
-fn assert_cancel_answer(v: &Value, id: &Value, what: &str) {
-    assert_eq!(
-        v.get("id"),
-        Some(id),
-        "{what}: the cancel answer carries the cancelled id: {v}"
-    );
-    assert!(
-        v.get("error").is_none(),
-        "{what}: the cancel answer is a tool result, never a protocol error: {v}"
-    );
-    assert_eq!(
-        v.pointer("/result/structuredContent/code")
-            .and_then(|c| c.as_str()),
-        Some("cancelled"),
-        "{what}: code cancelled: {v}"
-    );
-    assert_eq!(
-        v.pointer("/result/structuredContent/reason")
-            .and_then(|c| c.as_str()),
-        Some("client_cancelled"),
-        "{what}: reason client_cancelled: {v}"
-    );
+/// A `notifications/cancelled` is a notification: the server emits no frame
+/// for it. Drain a bounded window and account for every frame seen.
+fn assert_cancel_silent(c: &Client, id: &Value, what: &str) {
+    let got = c.drain(Duration::from_millis(500));
+    assert_window(&got, id, &[], what);
 }
 
 #[test]
@@ -304,11 +284,9 @@ fn ping_during_long_call() {
     );
 }
 
-/// S2.3: a cancel answers the cancelled id immediately with a typed
-/// `cancelled`/`client_cancelled`, exactly once - never silence (the 0.7.x
-/// behaviour), never a second frame, never a late duplicate.
+/// S2.3: a cancel is a notification - it gets no response, now or later.
 #[test]
-fn cancelled_call_answers_with_a_typed_cancel() {
+fn cancelled_call_is_silent() {
     let mut c = Client::spawn();
     let t_start = Instant::now();
     c.wait_for(json!(1), 5000);
@@ -317,14 +295,7 @@ fn cancelled_call_answers_with_a_typed_cancel() {
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 1}}),
     );
-    let t_cancel = Instant::now();
-    let answer = c.wait_id(&json!(1), Duration::from_secs(2), "cancel answer");
-    assert!(
-        t_cancel.elapsed() < Duration::from_secs(2),
-        "the cancel is answered in {:?}",
-        t_cancel.elapsed()
-    );
-    assert_cancel_answer(&answer, &json!(1), "cancelled wait");
+    assert_cancel_silent(&c, &json!(1), "cancelled wait must be silent");
     let t0 = Instant::now();
     c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}));
     let pong = c.wait_id(&json!(2), Duration::from_secs(2), "ping after cancel");
@@ -657,19 +628,17 @@ fn writer_death_exits_cleanly_no_panic() {
     }
 }
 
-/// S2.3: a cancel that lands before the call has started still answers the
-/// in-flight id (the entry exists from dispatch), while a cancel naming an id
-/// that was never dispatched has nothing to answer and stays silent.
+/// S2.3: a cancel that lands before the call starts is still silent, as is a
+/// cancel naming an id that was never dispatched.
 #[test]
-fn pre_start_cancel_answers_the_cancelled_call() {
+fn pre_start_cancel_is_silent() {
     let mut c = Client::spawn();
     c.wait_for(json!(1), 5000);
     c.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 1}}),
     );
-    let answer = c.wait_id(&json!(1), Duration::from_secs(2), "pre-start cancel answer");
-    assert_cancel_answer(&answer, &json!(1), "pre-start cancel");
+    assert_cancel_silent(&c, &json!(1), "pre-start cancel must be silent");
     c.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 999}}),
@@ -1122,8 +1091,7 @@ fn cancel_during_capture_restores_everything() {
         "params": {"requestId": 10}}),
     );
     let cancelled_at = Instant::now();
-    let cancel_answer = c.wait_id(&json!(10), Duration::from_secs(5), "cancel answer");
-    assert_cancel_answer(&cancel_answer, &json!(10), "cancel during capture");
+    assert_cancel_silent(&c, &json!(10), "cancel during capture must be silent");
 
     let post = state(&mut c, 20, "post-cancel state");
     let waited = cancelled_at.elapsed();
@@ -1240,8 +1208,7 @@ fn cancel_during_compare_closes_the_scratch_target() {
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 30}}),
     );
-    let cancel_answer = c.wait_id(&json!(30), Duration::from_secs(5), "cancel answer");
-    assert_cancel_answer(&cancel_answer, &json!(30), "cancel during compare");
+    assert_cancel_silent(&c, &json!(30), "cancel during compare must be silent");
 
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -1329,8 +1296,7 @@ fn cancel_in_the_entry_window_never_mutates() {
         "params": {"requestId": 10}}),
     );
     let cancelled_at = Instant::now();
-    let cancel_answer = c.wait_id(&json!(10), Duration::from_secs(5), "cancel answer");
-    assert_cancel_answer(&cancel_answer, &json!(10), "cancel in the entry window");
+    assert_cancel_silent(&c, &json!(10), "cancel in the entry window must be silent");
 
     c.call(json!(20), "evaluate", json!({"expression": STATE}));
     let ev = c.wait_id(&json!(20), Duration::from_secs(60), "state after cancel");
@@ -1416,8 +1382,7 @@ fn cancel_while_queued_never_enters_the_section() {
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 10}}),
     );
-    let cancel_answer = c.wait_id(&json!(10), Duration::from_secs(5), "cancel answer");
-    assert_cancel_answer(&cancel_answer, &json!(10), "cancel while queued");
+    assert_cancel_silent(&c, &json!(10), "cancel while queued must be silent");
 
     std::thread::sleep(Duration::from_millis(2000));
     c.call(

@@ -78,20 +78,6 @@ fn budget_timeout(tool: &str, budget: Duration) -> Value {
     .envelope()
 }
 
-/// Typed `cancelled`/`client_cancelled` tool result (S2.3): the client asked
-/// the call to stop and gets its answer immediately, while the call's restore
-/// keeps running in the detached waiter that already guards it.
-fn cancelled_result(tool: &str) -> Value {
-    crate::tools::ToolErr::typed(
-        format!(
-            "{tool}: cancelled by the client (notifications/cancelled); the call stopped and \
-             nothing is retried"
-        ),
-        json!({"code": ToolCode::Cancelled.as_str(), "reason": ToolReason::ClientCancelled.as_str(), "tool": tool}),
-    )
-    .envelope()
-}
-
 /// Bound for lingering cancelled entries (an aborted task never runs its
 /// epilogue, so its entry stays until evicted). Live entries are never
 /// evicted: with a 4-slot semaphore only a handful can exist at once.
@@ -345,8 +331,6 @@ struct CallState {
     gen: u64,
     cancelled: bool,
     emitted: bool,
-    /// The tool this call runs, so a cancel answer can name it.
-    tool: String,
     /// Cancellation-safety gate for tools that mutate page-visible state and
     /// restore it (`screenshot`, `assert_layout`, `visual`). The task holds
     /// this for the WHOLE call; a cancel waits for it before aborting, so the
@@ -826,12 +810,22 @@ fn send_resp(tx: &mpsc::UnboundedSender<Value>, v: Value) -> Result<(), ()> {
     tx.send(v).map_err(|_| ())
 }
 
-/// `notifications/cancelled`: under the single registry lock, answer the
-/// cancelling client immediately with a typed `cancelled` (S2.3) and abort the
-/// in-flight call from a detached waiter, so a capture still finishes its
-/// restore. Unknown, completed, evicted, and already-emitted ids are no-ops:
-/// there is nothing left to answer.
-async fn handle_cancel(req: &Value, registry: &Registry, tx: &mpsc::UnboundedSender<Value>) {
+fn known_tool(name: &str) -> bool {
+    crate::tools::list()
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(name))
+        })
+        .unwrap_or(false)
+}
+
+/// `notifications/cancelled`: under the single registry lock, mark the call
+/// cancelled and abort it from a detached waiter, so a capture still finishes
+/// its restore. The notification itself gets no response. Unknown, completed,
+/// evicted, and already-emitted ids are no-ops.
+async fn handle_cancel(req: &Value, registry: &Registry, _tx: &mpsc::UnboundedSender<Value>) {
     let Some(rid) = req.get("params").and_then(|p| p.get("requestId")) else {
         return;
     };
@@ -845,9 +839,6 @@ async fn handle_cancel(req: &Value, registry: &Registry, tx: &mpsc::UnboundedSen
     }
     st.cancelled = true;
     st.emitted = true;
-    let tool = st.tool.clone();
-    let _ = tx.send(json!({"jsonrpc": "2.0", "id": rid.clone(),
-        "result": cancelled_result(&tool)}));
     let taken = st.handle.take().map(|h| (h, st.critical.clone()));
     map.remove(&key);
     evict_stale_locked(&mut map);
@@ -905,7 +896,7 @@ async fn dispatch_call(
             let _ = send_resp(
                 tx,
                 json!({"jsonrpc": "2.0", "id": id,
-                    "error": {"code": -32022, "message": "unsupported protocol version",
+                    "error": {"code": -32602, "message": "unsupported protocol version",
                         "data": {"supported": supported_versions(), "requested": v}}}),
             );
             return;
@@ -923,6 +914,14 @@ async fn dispatch_call(
             tx,
             json!({"jsonrpc": "2.0", "id": id,
                 "error": {"code": -32602, "message": "missing tool name"}}),
+        );
+        return;
+    }
+    if !known_tool(&name) {
+        let _ = send_resp(
+            tx,
+            json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32602, "message": format!("Unknown tool: {name}")}}),
         );
         return;
     }
@@ -982,7 +981,6 @@ async fn dispatch_call(
                 gen,
                 cancelled: false,
                 emitted: false,
-                tool: name.clone(),
                 critical: critical.clone(),
             },
         );
@@ -1155,7 +1153,7 @@ async fn handle_fast(req: &Value, _browser: &Arc<Browser>) -> Option<Value> {
     if let Some(ref v) = requested {
         if !is_supported(v) {
             return Some(json!({"jsonrpc": "2.0", "id": id,
-                "error": {"code": -32022, "message": "unsupported protocol version",
+                "error": {"code": -32602, "message": "unsupported protocol version",
                     "data": {"supported": supported_versions(), "requested": v}}}));
         }
     }
@@ -1396,7 +1394,6 @@ mod concurrency_tests {
             gen,
             cancelled: false,
             emitted: false,
-            tool: "wait_for".to_string(),
             critical: Arc::new(Mutex::new(())),
         }
     }
@@ -1423,7 +1420,6 @@ mod concurrency_tests {
                 gen: 9,
                 cancelled: true,
                 emitted: false,
-                tool: "screenshot".to_string(),
                 critical: Arc::new(Mutex::new(())),
             },
         );
@@ -1504,7 +1500,6 @@ mod concurrency_tests {
                     gen: i as u64,
                     cancelled: true,
                     emitted: false,
-                    tool: "wait_for".to_string(),
                     critical: Arc::new(Mutex::new(())),
                 },
             );
