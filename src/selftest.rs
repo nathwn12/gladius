@@ -973,21 +973,6 @@ impl Drop for McpChild {
     }
 }
 
-/// Page targets currently open (the scratch diff tab would be one more).
-async fn page_targets(b: &Browser) -> i64 {
-    b.cdp_raw("Target.getTargets", serde_json::json!({}), None)
-        .await
-        .ok()
-        .and_then(|v| {
-            v.get("targetInfos").and_then(|t| t.as_array()).map(|a| {
-                a.iter()
-                    .filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("page"))
-                    .count() as i64
-            })
-        })
-        .unwrap_or(-1)
-}
-
 fn sc_of(v: &serde_json::Value) -> serde_json::Value {
     v.get("structuredContent")
         .cloned()

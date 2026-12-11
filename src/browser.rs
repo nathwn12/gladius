@@ -533,8 +533,9 @@ async fn attach(raw: &str) -> Result<Inner, String> {
     })
 }
 
-/// One issued AX ref: the human label plus the CDP backend node id it was
-/// rendered from. The backend id is the identity used at action time
+/// One issued AX ref: the CDP backend node id it was rendered from, plus its
+/// frame, target, generation and document. The backend id is the identity
+/// used at action time
 /// (`DOM.resolveNode` + `Runtime.callFunctionOn`), so refs no longer depend
 /// on a `data-gladius-ref` attribute and shadow nodes resolve like light DOM.
 #[derive(Clone)]
