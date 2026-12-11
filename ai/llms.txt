@@ -2,12 +2,25 @@
 project: gladius
 one_line: Give your AI agent a real headless browser to test, screenshot, and check layout.
 stack: [Rust]
-status: draft
+status: released
 since: 2026-10
-capabilities: []
+capabilities:
+  - navigate
+  - snapshot
+  - click
+  - type
+  - evaluate
+  - wait_for
+  - targets
+  - network
+  - console
+  - fetch_text
+  - layout
+  - assert_layout
+  - screenshot
+  - close
 limits: []
-updated: 2026-11-22
-draft: true
+updated: 2026-12-11
 ---
 
 One stdio connection. One native binary. One pinned browser.

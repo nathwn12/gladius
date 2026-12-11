@@ -1,6 +1,6 @@
 [package]
 name = "gladius"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 license = "MIT"
 description = "Browser-use MCP server in Rust driving the owned pinned Chromium (chrome-headless-shell) over CDP - single static binary, stdio transport"
@@ -16,6 +16,9 @@ rust-version = "1.88"
 [[bin]]
 name = "gladius"
 path = "src/main.rs"
+
+[features]
+selftest = []
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

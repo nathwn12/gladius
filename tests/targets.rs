@@ -237,12 +237,20 @@ fn realms_target_scoped_evaluate() {
         json!({"expression": "document.getElementById('sw-status').textContent === 'SW:registered'", "ms": 10000}),
     );
     assert!(sw.get("isError").is_none(), "sw registered: {sw}");
+    // Stabilize cross-origin iframe commit: wait for the x-frame to be
+    // listed before asserting (known race at tests/targets.rs:304).
+    let _ = c.call(
+        "wait_for",
+        json!({"expression": "document.getElementById('x-frame') !== null", "ms": 10000}),
+    );
     let mut listed = Value::Null;
-    for _ in 0..50 {
+    for _ in 0..100 {
         listed = c.call("targets", json!({}));
         assert!(listed.get("isError").is_none(), "targets ok: {listed}");
         let t = content_text(&listed);
-        if t.contains("service_worker") || t.contains("sw.js") {
+        let has_sw = t.contains("service_worker") || t.contains("sw.js");
+        let has_xframe = t.contains("/x.html") || t.contains("x_frame") || t.contains("X_FRAME");
+        if has_sw && has_xframe {
             break;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -368,17 +376,10 @@ fn unknown_arguments_are_rejected_loudly() {
         ("navigate", json!({"url": "about:blank", "frame": "F1"})),
         ("snapshot", json!({"session": "S1"})),
         ("wait_for", json!({"ms": 10, "sessionId": "S1"})),
-        ("tabs", json!({"action": "list", "target": "T1"})),
         ("console", json!({"action": "get", "extra": true})),
         ("close", json!({"force": true})),
         ("targets", json!({"action": "list", "session": "S1"})),
-        ("dialog", json!({"action": "get", "target": "T1"})),
-        ("history", json!({"action": "back", "url": "x"})),
         ("network", json!({"action": "get", "target": "T1"})),
-        (
-            "cdp",
-            json!({"method": "Target.getTargets", "target": "T1"}),
-        ),
     ] {
         let r = c.call(tool, args);
         assert!(

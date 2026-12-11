@@ -13,10 +13,10 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::tools::{typed_marker, ToolCode, ToolReason};
 use tokio_tungstenite::{
-    connect_async,
+    connect_async_with_config,
     tungstenite::{
         client::IntoClientRequest, handshake::client::Request as WsRequest,
-        http::Uri as TungsteniteHttpUri, Message,
+        http::Uri as TungsteniteHttpUri, protocol::WebSocketConfig, Message,
     },
     MaybeTlsStream, WebSocketStream,
 };
@@ -50,9 +50,22 @@ pub struct ConsoleMsg {
     pub ts: u64,
 }
 
+pub const CONSOLE_TEXT_CAP: usize = 16_384;
+
+pub fn cap_console_text(text: &str) -> String {
+    if text.len() <= CONSOLE_TEXT_CAP {
+        return text.to_string();
+    }
+    let mut end = CONSOLE_TEXT_CAP;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[truncated]", &text[..end])
+}
+
 impl ConsoleMsg {
     fn json(&self) -> Value {
-        json!({"type": self.mtype, "text": self.text, "url": self.url,
+        json!({"type": self.mtype, "text": cap_console_text(&self.text), "url": self.url,
                "line": self.line, "ts": self.ts})
     }
 }
@@ -60,6 +73,35 @@ impl ConsoleMsg {
 /// Ring cap for buffered console messages (stated in the `console` tool
 /// description so agents can reason about depth).
 pub const CONSOLE_CAP: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoordMode {
+    Viewport,
+    Document,
+}
+
+pub fn decide_coord_mode(
+    border: (f64, f64),
+    content: (f64, f64),
+    scroll: (f64, f64),
+    tol: f64,
+) -> Result<CoordMode, &'static str> {
+    let viewport_candidate = (content.0 - scroll.0, content.1 - scroll.1);
+    let d_viewport = (border.0 - viewport_candidate.0)
+        .abs()
+        .max((border.1 - viewport_candidate.1).abs());
+    let d_doc = (border.0 - content.0)
+        .abs()
+        .max((border.1 - content.1).abs());
+    let is_viewport = d_viewport <= tol;
+    let is_doc = d_doc <= tol;
+    match (is_viewport, is_doc) {
+        (true, false) => Ok(CoordMode::Viewport),
+        (false, true) => Ok(CoordMode::Document),
+        (true, true) => Err("ambiguous: border matches both viewport and document within tolerance (zero scroll or coincident)"),
+        (false, false) => Err("ambiguous: border matches neither viewport nor document within tolerance"),
+    }
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -122,8 +164,7 @@ struct Shared {
     sink: AsyncMutex<WsSink>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next_id: AtomicU64,
-    session: AsyncMutex<Option<String>>,
-    target: AsyncMutex<Option<String>>,
+    active: AsyncMutex<Option<(String, String)>>,
     /// Reader-liveness flag: set when the WS reader loop exits (the engine
     /// connection is gone). `ensure_session` fails fast on it instead of
     /// sending into a dead socket; the cached session/target are cleared at
@@ -200,6 +241,64 @@ struct Shared {
     /// override either. `Arc<Mutex>` so the guard can be owned (no borrow of
     /// a local Arc).
     capture: Arc<AsyncMutex<()>>,
+    /// Monotonic attach generation. A stale attach_to must not overwrite a
+    /// newer active pair.
+    attach_gen: AtomicU64,
+    /// Calibrated coordinate mode for DOM.getBoxModel border quads.
+    /// None before calibration, Some(Viewport) for the pinned headless shell (runtime-observed),
+    /// Some(Document) for engines that report document coords. All geometry conversions
+    /// branch on this value; ambiguous calibration fails closed.
+    coord_mode: AsyncMutex<Option<CoordMode>>,
+}
+
+impl Shared {
+    async fn active_pair(&self) -> Option<(String, String)> {
+        self.active.lock().await.clone()
+    }
+
+    async fn active_session(&self) -> Option<String> {
+        self.active_pair().await.map(|(s, _)| s)
+    }
+
+    pub async fn coord_mode(&self) -> Option<CoordMode> {
+        *self.coord_mode.lock().await
+    }
+
+    async fn active_target(&self) -> Option<String> {
+        self.active_pair().await.map(|(_, t)| t)
+    }
+
+    async fn set_active_if_attach_gen(&self, session: String, target: String, gen: u64) -> bool {
+        let mut guard = self.active.lock().await;
+        if self.attach_gen.load(Ordering::SeqCst) != gen {
+            return false;
+        }
+        *guard = Some((session, target));
+        true
+    }
+
+    async fn take_active(&self) -> Option<(String, String)> {
+        self.active.lock().await.take()
+    }
+
+    async fn clear_active(&self) {
+        *self.active.lock().await = None;
+    }
+
+    async fn clear_active_if_session(&self, session: &str) {
+        let mut guard = self.active.lock().await;
+        if matches!(&*guard, Some((s, _)) if s == session) {
+            *guard = None;
+        }
+    }
+
+    #[cfg(feature = "selftest")]
+    async fn clear_active_if_target(&self, target: &str) {
+        let mut guard = self.active.lock().await;
+        if matches!(&*guard, Some((_, t)) if t == target) {
+            *guard = None;
+        }
+    }
 }
 
 /// Ownership of the engine behind an `Inner` connection.
@@ -210,7 +309,7 @@ struct Shared {
 ///   swept after the tree is reaped. `close()` reaps the whole tree.
 /// - `Attached`: gladius connected to an externally started engine via
 ///   `GLADIUS_CDP_URL` (the external-CDP seam: any compatible engine plugs in
-///   here). The engine is NOT ours: `close()` only detaches
+///   here; geometry is calibrated per-session at attach time – `DOM.getBoxModel` viewport vs document mode is probed via `DOM.getContentQuads`+scroll and stored, so attached engines with different quad semantics are supported honestly). The engine is NOT ours: `close()` only detaches
 ///   the CDP session we opened and never kills, never sweeps a profile.
 enum Engine {
     Owned {
@@ -319,8 +418,7 @@ fn new_shared(sink: WsSink) -> Arc<Shared> {
         sink: AsyncMutex::new(sink),
         pending: Arc::new(Mutex::new(HashMap::new())),
         next_id: AtomicU64::new(1),
-        session: AsyncMutex::new(None),
-        target: AsyncMutex::new(None),
+        active: AsyncMutex::new(None),
         dead: AtomicBool::new(false),
         owned: AtomicBool::new(false),
         dialog: AsyncMutex::new(None),
@@ -335,6 +433,8 @@ fn new_shared(sink: WsSink) -> Arc<Shared> {
         dialog_policy: AsyncMutex::new(DialogPolicy::default()),
         extra_sessions: AsyncMutex::new(HashMap::new()),
         capture: Arc::new(AsyncMutex::new(())),
+        attach_gen: AtomicU64::new(0),
+        coord_mode: AsyncMutex::new(None),
     })
 }
 
@@ -389,15 +489,39 @@ async fn resolve_ws_url(raw: &str) -> Result<String, String> {
     Err("GLADIUS_CDP_URL must be a ws://, wss://, http:// or https:// endpoint".to_string())
 }
 
+/// WebSocket frame/message ceiling for CDP transport.
+/// Covers declared capture maximum: 341,333,392-char base64 payload
+/// (MAX_CAPTURE_B64_LEN in capture.rs) + 1,048,576 bytes JSON/protocol
+/// headroom = 342,381,968 bytes. Explicit memory bound: one inbound CDP
+/// message/frame may allocate up to ~342 MiB before decode.
+fn cdp_ws_config() -> WebSocketConfig {
+    const MAX_CAPTURE_B64_LEN: usize = 341_333_392;
+    const CDP_JSON_HEADROOM: usize = 1_048_576;
+    const LIMIT: usize = MAX_CAPTURE_B64_LEN + CDP_JSON_HEADROOM; // 342,381,968
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(LIMIT);
+    cfg.max_frame_size = Some(LIMIT);
+    cfg
+}
 /// Attach to an externally started engine.
 /// Connects to the resolved ws endpoint, then reuses the EXISTING
 /// session/target flow. Creates no profile, sweeps nothing, owns no pid.
 async fn attach(raw: &str) -> Result<Inner, String> {
     let ws_url = resolve_ws_url(raw).await?;
     eprintln!("[gladius] backend: external-cdp {ws_url} (attach; engine not owned)");
-    let (ws, _) = connect_async(&ws_url)
-        .await
-        .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+    let (ws, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        connect_async_with_config(&ws_url, Some(cdp_ws_config()), false),
+    )
+    .await
+    .map_err(|_| {
+        typed_marker(
+            ToolCode::EngineDead,
+            ToolReason::Unreachable,
+            &format!("ws connect {ws_url}: handshake timed out"),
+        )
+    })?
+    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
     let (sink, stream) = ws.split();
     let shared = new_shared(sink);
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
@@ -415,8 +539,62 @@ async fn attach(raw: &str) -> Result<Inner, String> {
 /// on a `data-gladius-ref` attribute and shadow nodes resolve like light DOM.
 #[derive(Clone)]
 pub struct RefEntry {
-    pub label: String,
     pub backend: Option<i64>,
+    pub frame: String,
+    pub target: String,
+    pub generation: u64,
+    pub document: String,
+}
+
+#[derive(Clone)]
+pub struct SessionFence {
+    generation: u64,
+    shared: Arc<Shared>,
+    target: Arc<std::sync::Mutex<Option<String>>>,
+    session: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl SessionFence {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn target(&self) -> Option<String> {
+        self.target.lock().unwrap().clone()
+    }
+
+    pub fn session(&self) -> Option<String> {
+        self.session.lock().unwrap().clone()
+    }
+
+    fn bind_pair(&self, target: String, session: String) {
+        let mut tg = self.target.lock().unwrap();
+        let mut sg = self.session.lock().unwrap();
+        if tg.is_none() && sg.is_none() {
+            *tg = Some(target);
+            *sg = Some(session);
+        }
+    }
+
+    pub async fn scope<F: std::future::Future>(self, fut: F) -> F::Output {
+        SESSION_FENCE.scope(self, fut).await
+    }
+}
+
+tokio::task_local! {
+    static SESSION_FENCE: SessionFence;
+}
+
+tokio::task_local! {
+    static TEST_ATTACH_HOLD: (String, Duration);
+}
+
+fn fence_err() -> String {
+    typed_marker(
+        ToolCode::InvalidTarget,
+        ToolReason::StaleSession,
+        "stale session: worker fenced to its starting connection (generation/target changed by poison or close); refusing to migrate",
+    )
 }
 
 /// The last rendered snapshot, kept so `snapshot {offset}` can page through
@@ -432,6 +610,19 @@ pub struct SnapshotCache {
     pub title: String,
     pub nodes: Vec<Value>,
     pub start: usize,
+    pub filter: String,
+    pub role: String,
+    pub total_nodes: usize,
+    pub filtered: bool,
+    pub target: String,
+    pub generation: u64,
+    pub document: String,
+}
+
+pub struct PoisonBinding {
+    pub epoch: u64,
+    pub generation: u64,
+    shared: Option<Arc<Shared>>,
 }
 
 pub struct Browser {
@@ -444,6 +635,10 @@ pub struct Browser {
     /// is about to be relaunched, cleared only by a successful launch, so a
     /// browser that dies again immediately cannot be relaunched in a loop.
     respawn_used: AtomicBool,
+    generation: AtomicU64,
+    target_epoch: AtomicU64,
+    quarantine_epoch_seq: AtomicU64,
+    quarantine: Mutex<Option<u64>>,
     refs: AsyncMutex<HashMap<String, RefEntry>>,
     snap_url: AsyncMutex<String>,
     ref_seq: std::sync::atomic::AtomicUsize,
@@ -459,6 +654,10 @@ impl Browser {
             pid: Mutex::new(None),
             launch_lock: AsyncMutex::new(()),
             respawn_used: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            target_epoch: AtomicU64::new(0),
+            quarantine_epoch_seq: AtomicU64::new(0),
+            quarantine: Mutex::new(None),
             refs: AsyncMutex::new(HashMap::new()),
             snap_url: AsyncMutex::new(String::new()),
             ref_seq: AtomicUsize::new(0),
@@ -474,14 +673,105 @@ impl Browser {
         *self.snap_url.lock().await = url;
     }
 
-    /// Label for a known ref id (`eN`), or None when the ref was never issued.
-    pub async fn ref_label(&self, id: &str) -> Option<String> {
-        self.refs.lock().await.get(id).map(|e| e.label.clone())
+    pub async fn ref_entry(&self, id: &str) -> Option<RefEntry> {
+        self.refs.lock().await.get(id).cloned()
     }
 
-    /// Backend node id for a known ref, when the snapshot recorded one.
-    pub async fn ref_backend(&self, id: &str) -> Option<i64> {
-        self.refs.lock().await.get(id).and_then(|e| e.backend)
+    pub fn connection_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn capture_quarantined(&self) -> bool {
+        self.quarantine.lock().unwrap().is_some()
+    }
+
+    pub async fn begin_poison_capture(&self) -> PoisonBinding {
+        let epoch = self.quarantine_epoch_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.quarantine.lock().unwrap() = Some(epoch);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let shared = {
+            let guard = self.state.lock().await;
+            guard.as_ref().map(|inner| inner.shared.clone())
+        };
+        self.refs.lock().await.clear();
+        *self.snap_url.lock().await = String::new();
+        *self.snap_cache.lock().await = None;
+        PoisonBinding {
+            epoch,
+            generation,
+            shared,
+        }
+    }
+
+    pub async fn invalidate_poisoned(&self, binding: &PoisonBinding) {
+        let Some(poisoned) = &binding.shared else {
+            return;
+        };
+        if self.connection_generation() != binding.generation {
+            return;
+        }
+        let inner = {
+            let mut guard = self.state.lock().await;
+            match guard.as_ref() {
+                Some(inner) if Arc::ptr_eq(&inner.shared, poisoned) => guard.take(),
+                _ => None,
+            }
+        };
+        if let Some(inner) = inner {
+            let _ = self.teardown_inner(inner).await;
+        }
+    }
+
+    pub fn clear_capture_quarantine(&self, epoch: u64) {
+        let mut guard = self.quarantine.lock().unwrap();
+        if *guard == Some(epoch) {
+            *guard = None;
+        }
+    }
+
+    pub async fn get_coord_mode(&self) -> Option<CoordMode> {
+        let shared = match self.shared().await {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
+        shared.coord_mode().await
+    }
+
+    pub fn target_epoch(&self) -> u64 {
+        self.target_epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn is_fenced(&self) -> bool {
+        SESSION_FENCE.try_with(|_| ()).is_ok()
+    }
+
+    pub async fn session_fence_token(&self) -> Result<SessionFence, String> {
+        let shared = self.shared().await?;
+        if !self.is_fenced() {
+            ensure_session(&shared).await?;
+        }
+        let generation = self.connection_generation();
+        let target = shared.active_target().await;
+        let session = shared.active_session().await;
+        Ok(SessionFence {
+            generation,
+            shared,
+            target: Arc::new(std::sync::Mutex::new(target)),
+            session: Arc::new(std::sync::Mutex::new(session)),
+        })
+    }
+
+    pub async fn is_main_frame(&self, fid: &str) -> bool {
+        match self.command("Page.getFrameTree", json!({}), true).await {
+            Ok(v) => {
+                v.get("frameTree")
+                    .and_then(|t| t.get("frame"))
+                    .and_then(|f| f.get("id"))
+                    .and_then(|x| x.as_str())
+                    == Some(fid)
+            }
+            Err(_) => false,
+        }
     }
 
     /// Cache the render that `snapshot` just produced, for `offset` paging.
@@ -499,6 +789,28 @@ impl Browser {
         format!("s{}", self.snap_seq.fetch_add(1, Ordering::SeqCst))
     }
 
+    pub async fn document_token(&self) -> Result<String, String> {
+        self.command("DOM.enable", json!({}), true).await?;
+        let v = self
+            .command("DOM.getDocument", json!({"depth": 0}), true)
+            .await?;
+        let root = v
+            .get("root")
+            .ok_or_else(|| "document token: no root node".to_string())?;
+        let backend = root
+            .get("backendNodeId")
+            .and_then(|n| n.as_i64())
+            .or_else(|| root.get("nodeId").and_then(|n| n.as_i64()))
+            .ok_or_else(|| "document token: root has no node id".to_string())?;
+        let origin = self
+            .eval("(() => { try { return String(performance.timeOrigin) + '|' + String(location.href); } catch { return ''; } })()")
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_default();
+        Ok(format!("{backend}|{origin}"))
+    }
+
     /// URL captured at the last AX snapshot (empty when none taken yet).
     pub async fn snap_url(&self) -> String {
         self.snap_url.lock().await.clone()
@@ -508,7 +820,7 @@ impl Browser {
     /// (`None` only when no page is tracked). Read-only.
     pub async fn active_target_id(&self) -> Option<String> {
         match self.shared().await {
-            Ok(shared) => shared.target.lock().await.clone(),
+            Ok(shared) => shared.active_target().await,
             Err(_) => None,
         }
     }
@@ -571,6 +883,32 @@ impl Browser {
     /// engine (`GLADIUS_CDP_URL`) is never relaunched: it is not gladius's to
     /// restart, so the answer is `engine_dead`/`transport`.
     async fn shared(&self) -> Result<Arc<Shared>, String> {
+        if let Ok((fence_gen, fence_shared, fence_target)) =
+            SESSION_FENCE.try_with(|f| (f.generation, f.shared.clone(), f.target()))
+        {
+            let current = {
+                let guard = self.state.lock().await;
+                match guard.as_ref() {
+                    Some(inner) if Arc::ptr_eq(&inner.shared, &fence_shared) => {
+                        Some(inner.shared.clone())
+                    }
+                    _ => None,
+                }
+            };
+            let Some(current) = current else {
+                return Err(fence_err());
+            };
+            if self.connection_generation() != fence_gen {
+                return Err(fence_err());
+            }
+            if let Some(bound) = fence_target {
+                let cur_target = current.active_target().await;
+                if cur_target.as_deref() != Some(bound.as_str()) {
+                    return Err(fence_err());
+                }
+            }
+            return Ok(current);
+        }
         {
             let guard = self.state.lock().await;
             if let Some(inner) = guard.as_ref() {
@@ -665,6 +1003,7 @@ impl Browser {
             Engine::Attached { .. } => None,
         };
         *self.pid.lock().unwrap() = owned_pid;
+        self.generation.fetch_add(1, Ordering::SeqCst);
         *self.state.lock().await = Some(inner);
         shared
     }
@@ -711,56 +1050,6 @@ impl Browser {
         }
     }
 
-    pub async fn tabs_list(&self) -> Result<Value, String> {
-        let shared = self.shared().await?;
-        tabs_object(&shared).await
-    }
-
-    /// Apply a device-metrics override to the ACTIVE page
-    /// (`Emulation.setDeviceMetricsOverride`) and remember it, so every
-    /// later session on this connection (new tab, re-attach) replays it.
-    /// Returns the raw CDP result (kept so a caller can see what the engine
-    /// acknowledged, though the tool reports the live read-back instead).
-    pub async fn viewport_set(&self, params: Value) -> Result<Value, String> {
-        let shared = self.shared().await?;
-        let (_, r) = send_session(
-            &shared,
-            "Emulation.setDeviceMetricsOverride",
-            params.clone(),
-        )
-        .await?;
-        *shared.viewport.lock().await = Some(params);
-        Ok(r)
-    }
-
-    /// Clear the override on the active page
-    /// (`Emulation.clearDeviceMetricsOverride`) and forget it, so a later
-    /// new tab also gets the engine default.
-    pub async fn viewport_reset(&self) -> Result<Value, String> {
-        let shared = self.shared().await?;
-        let before = self.viewport_readback().await.ok();
-        *shared.viewport.lock().await = None;
-        let r = send_session(&shared, "Emulation.clearDeviceMetricsOverride", json!({}))
-            .await
-            .map(|(_, v)| v);
-        if let Some((bw, bh, _)) = before {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                match tokio::time::timeout(remaining, self.viewport_readback()).await {
-                    Ok(Ok((w, h, _))) if w != bw || h != bh => break,
-                    _ => {}
-                }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
-            }
-        }
-        r
-    }
-
     /// Live `(innerWidth, innerHeight, devicePixelRatio)` from the active
     /// page. Every viewport call returns this read-back, so an override the
     /// engine silently ignored can never read as success.
@@ -794,21 +1083,15 @@ impl Browser {
     /// interleave their overrides. Returns an owned guard, so the caller does
     /// not borrow the connection.
     pub async fn capture_lock(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        if self.capture_quarantined() {
+            return Err(typed_marker(
+                ToolCode::EngineDead,
+                ToolReason::Quarantined,
+                "screenshot: previous capture outcome unknown (worker wedged past the restore grace and the session was invalidated); call close, then retry",
+            ));
+        }
         let shared = self.shared().await?;
         Ok(shared.capture.clone().lock_owned().await)
-    }
-
-    /// Trusted main-frame pointer move: `Input.dispatchMouseEvent mouseMoved`
-    /// at main-frame viewport CSS px (`x`, `y`). Main frame only (G4a); frame
-    /// routing is G4b follow-up work.
-    pub async fn mouse_move(&self, x: f64, y: f64) -> Result<(), String> {
-        self.command(
-            "Input.dispatchMouseEvent",
-            json!({"type": "mouseMoved", "x": x, "y": y}),
-            true,
-        )
-        .await
-        .map(|_| ())
     }
 
     /// Trusted main-frame left click at main-frame viewport CSS px: by default
@@ -911,13 +1194,6 @@ impl Browser {
         }
     }
 
-    /// G4b verifier: OOPIF target mapping kept for error prose (the target
-    /// whose session owns the frame's document). See `oop_session_for_frame`
-    /// for the probe and the pinned-engine result.
-    pub async fn oop_target_for_frame(&self, frame_id: &str) -> Option<String> {
-        self.oop_session_for_frame(frame_id).await.map(|(t, _)| t)
-    }
-
     /// G4b verifier: evaluate `expression` on one NAMED session (a mapped
     /// OOPIF target session), returning the value (or a JS error string).
     /// The tracked active page is untouched. Used for leaf-realm work
@@ -942,48 +1218,6 @@ impl Browser {
             Some(v) => Ok(v.clone()),
             None => Err(js_no_value(robj)),
         }
-    }
-
-    /// G4b verifier: `upload` through a mapped OOPIF session's own DOM
-    /// document (`DOM.enable` -> `getDocument` -> `querySelector` ->
-    /// `setFileInputFiles`, all on `session`). Same-process frames never
-    /// reach here (their nodes resolve on the page session); an unmapped
-    /// frame is the caller's typed error, never a main-frame upload.
-    pub async fn upload_in_session(
-        &self,
-        session: &str,
-        selector: &str,
-        paths: &[String],
-    ) -> Result<usize, String> {
-        let sid = session.to_string();
-        self.cdp_raw("DOM.enable", json!({}), Some(sid.clone()))
-            .await?;
-        let doc = self
-            .cdp_raw("DOM.getDocument", json!({"depth": 0}), Some(sid.clone()))
-            .await?;
-        let root = doc
-            .get("root")
-            .and_then(|r| r.get("nodeId"))
-            .and_then(|n| n.as_i64())
-            .ok_or("upload: no document node in frame session".to_string())?;
-        let found = self
-            .cdp_raw(
-                "DOM.querySelector",
-                json!({"nodeId": root, "selector": selector}),
-                Some(sid.clone()),
-            )
-            .await?;
-        let node = found.get("nodeId").and_then(|n| n.as_i64()).unwrap_or(0);
-        if node == 0 {
-            return Err(format!("upload: element not found: {selector}"));
-        }
-        self.cdp_raw(
-            "DOM.setFileInputFiles",
-            json!({"nodeId": node, "files": paths}),
-            Some(sid),
-        )
-        .await?;
-        Ok(paths.len())
     }
 
     /// G4b verifier: frontend `nodeId`s of every iframe owner in the chain
@@ -1187,97 +1421,7 @@ impl Browser {
         Ok(levels)
     }
 
-    /// G4b: the page-session `nodeId` of `document.querySelector(selector)`
-    /// evaluated in the FRAME's isolated world. The frame realm's own object
-    /// (`Runtime.evaluate` without `returnByValue` -> `objectId`) is exact -
-    /// never a main-frame query - but the page-session DOM agent hands out no
-    /// frontend id for it directly (`DOM.requestNode` returns 0 and
-    /// `describeNode` reports `nodeId` 0 with only a `backendNodeId`, verified
-    /// live on chrome-headless-shell; the pierced root `querySelector` and
-    /// the owner `contentDocument` chain are likewise empty on this engine).
-    /// The working bridge is the snapshot path's own:
-    /// `DOM.getDocument` (pierce) + `DOM.pushNodesByBackendIdsToFrontend`.
-    /// A miss (null result, unknown frame, detached/OOPIF object the page
-    /// session cannot resolve) is an error the caller types - never a
-    /// main-frame node.
-    pub async fn frame_query_node(&self, frame_id: &str, selector: &str) -> Result<i64, String> {
-        let lit =
-            serde_json::to_string(selector).map_err(|e| format!("upload: bad selector: {e}"))?;
-        let world = self
-            .command(
-                "Page.createIsolatedWorld",
-                json!({"frameId": frame_id}),
-                true,
-            )
-            .await
-            .map_err(|e| format!("targets: no frame with id {frame_id}: {e}"))?;
-        let ctx = world
-            .get("executionContextId")
-            .and_then(|v| v.as_u64())
-            .ok_or(format!(
-            "targets: no frame with id {frame_id}: isolated world returned no executionContextId"
-        ))?;
-        let r = self
-            .command(
-                "Runtime.evaluate",
-                json!({"expression": format!("document.querySelector({lit})"), "contextId": ctx}),
-                true,
-            )
-            .await
-            .map_err(|e| format!("targets: no frame with id {frame_id}: {e}"))?;
-        if let Some(ex) = r.get("exceptionDetails") {
-            return Err(js_thrown(ex));
-        }
-        let oid = r
-            .get("result")
-            .and_then(|o| o.get("objectId"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let oid = match oid {
-            Some(o) => o,
-            None => {
-                return Err(format!(
-                    "upload: element not found in frame {frame_id}: {selector}"
-                ))
-            }
-        };
-        let desc = self
-            .command("DOM.describeNode", json!({"objectId": oid}), true)
-            .await
-            .map_err(|e| format!("upload: frame {frame_id} node is not reachable from the page session (out-of-process or detached): {e}"))?;
-        let backend = desc
-            .get("node")
-            .and_then(|n| n.get("backendNodeId"))
-            .and_then(|v| v.as_i64())
-            .ok_or(format!(
-                "upload: element not found in frame {frame_id}: {selector}"
-            ))?;
-        self.command("DOM.enable", json!({}), true).await?;
-        let _ = self
-            .command("DOM.getDocument", json!({"depth": 0, "pierce": true}), true)
-            .await?;
-        let pushed = self
-            .command(
-                "DOM.pushNodesByBackendIdsToFrontend",
-                json!({"backendNodeIds": [backend]}),
-                true,
-            )
-            .await
-            .map_err(|e| format!("upload: frame {frame_id} node is not reachable from the page session (out-of-process or detached): {e}"))?;
-        let nid = pushed
-            .get("nodeIds")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        if nid == 0 {
-            return Err(format!(
-                "upload: element not found in frame {frame_id}: {selector}"
-            ));
-        }
-        Ok(nid)
-    }
-
+    #[cfg(feature = "selftest")]
     pub async fn tabs_new(&self, url: Option<&str>) -> Result<Value, String> {
         let shared = self.shared().await?;
         let open_url = url
@@ -1307,49 +1451,7 @@ impl Browser {
         tabs_object(&shared).await
     }
 
-    pub async fn tabs_select(&self, index: usize) -> Result<Value, String> {
-        let shared = self.shared().await?;
-        ensure_session(&shared).await?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let infos = loop {
-            let infos = ordered_targets(&shared).await?;
-            if infos.len() > index {
-                break infos;
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("tabs: no tab at index {index}"));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        let t = infos
-            .get(index)
-            .ok_or(format!("tabs: no tab at index {index}"))?;
-        let tid = t
-            .get("targetId")
-            .and_then(|v| v.as_str())
-            .ok_or("tabs: target has no targetId".to_string())?
-            .to_string();
-        let record_url = t
-            .get("url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let already_active = shared.target.lock().await.clone() == Some(tid.clone());
-        let _ = send_raw(
-            &shared,
-            "Target.activateTarget",
-            json!({"targetId": tid}),
-            None,
-        )
-        .await?;
-        if !already_active {
-            attach_to(&shared, &tid).await?;
-        }
-        let expect_page = !record_url.is_empty() && record_url != "about:blank";
-        settle_new_tab(&shared, expect_page).await;
-        tabs_object(&shared).await
-    }
-
+    #[cfg(feature = "selftest")]
     pub async fn tabs_close(&self, index: usize) -> Result<Value, String> {
         let shared = self.shared().await?;
         ensure_session(&shared).await?;
@@ -1362,7 +1464,7 @@ impl Browser {
             .and_then(|v| v.as_str())
             .ok_or("tabs: target has no targetId".to_string())?
             .to_string();
-        let was_active = shared.target.lock().await.clone() == Some(tid.clone());
+        let was_active = shared.active_target().await == Some(tid.clone());
         send_raw(
             &shared,
             "Target.closeTarget",
@@ -1387,8 +1489,7 @@ impl Browser {
             }
         }
         if was_active {
-            *shared.session.lock().await = None;
-            *shared.target.lock().await = None;
+            shared.clear_active_if_target(&tid).await;
             let rest = ordered_targets(&shared).await?;
             if let Some(first) = rest.first() {
                 if let Some(fid) = first.get("targetId").and_then(|v| v.as_str()) {
@@ -1404,7 +1505,7 @@ impl Browser {
                 }
             }
         }
-        let active = shared.target.lock().await.clone();
+        let active = shared.active_target().await;
         let infos = ordered_targets(&shared).await?;
         let mut tabs = Vec::new();
         for (i, t) in infos.iter().enumerate() {
@@ -1425,12 +1526,26 @@ impl Browser {
     /// too, and that path must keep its attempt spent.
     async fn teardown(&self) -> Result<(), String> {
         let inner = self.state.lock().await.take();
-        if let Some(inner) = inner {
-            let Inner {
-                engine,
-                shared,
-                reader,
-            } = inner;
+        match inner {
+            Some(inner) => self.teardown_inner(inner).await,
+            None => {
+                *self.pid.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+    }
+
+    async fn teardown_inner(&self, inner: Inner) -> Result<(), String> {
+        let Inner {
+            engine,
+            shared,
+            reader,
+        } = inner;
+        let expected_pid = match &engine {
+            Engine::Owned { pid, .. } => Some(*pid),
+            Engine::Attached { .. } => None,
+        };
+        {
             match engine {
                 Engine::Owned {
                     _profile: profile,
@@ -1468,17 +1583,19 @@ impl Browser {
                     }
                 }
                 Engine::Attached { cdp_url } => {
-                    if let Some(sid) = shared.session.lock().await.clone() {
-                        let _ = send_raw(
-                            &shared,
-                            "Target.detachFromTarget",
-                            json!({"sessionId": sid}),
-                            None,
+                    let sid = shared.take_active().await.map(|(s, _)| s);
+                    if let Some(sid) = sid {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            send_raw(
+                                &shared,
+                                "Target.detachFromTarget",
+                                json!({"sessionId": sid}),
+                                None,
+                            ),
                         )
                         .await;
                     }
-                    *shared.session.lock().await = None;
-                    *shared.target.lock().await = None;
                     reader.abort();
                     eprintln!(
                         "[gladius] detach: external engine left running (not owned) {cdp_url}"
@@ -1486,7 +1603,10 @@ impl Browser {
                 }
             }
         }
-        *self.pid.lock().unwrap() = None;
+        let mut pid_guard = self.pid.lock().unwrap();
+        if *pid_guard == expected_pid {
+            *pid_guard = None;
+        }
         Ok(())
     }
 
@@ -1496,7 +1616,13 @@ impl Browser {
     /// launches a fresh engine)" - has to work, so this re-arms the
     /// one-relaunch-per-death budget. Nothing automatic ever clears it.
     pub async fn close(&self) -> Result<(), String> {
+        let epoch_at_start = *self.quarantine.lock().unwrap();
         let r = self.teardown().await;
+        let mut guard = self.quarantine.lock().unwrap();
+        if *guard == epoch_at_start {
+            *guard = None;
+        }
+        drop(guard);
         self.respawn_used.store(false, Ordering::SeqCst);
         r
     }
@@ -1596,7 +1722,7 @@ impl Browser {
     /// `Fetch.enable` interception is used.
     pub async fn ensure_network(&self) -> Result<(), String> {
         let shared = self.shared().await?;
-        if let Some(s) = shared.session.lock().await.clone() {
+        if let Some(s) = shared.active_session().await {
             if shared.net_enabled.lock().await.contains(&s) {
                 return Ok(());
             }
@@ -1682,7 +1808,7 @@ impl Browser {
     /// Stable ids: `targetId` is the engine's own stable handle.
     pub async fn targets_all(&self) -> Result<Value, String> {
         let shared = self.shared().await?;
-        let active = shared.target.lock().await.clone();
+        let active = shared.active_target().await;
         let r = send_raw(&shared, "Target.getTargets", json!({}), None).await?;
         let infos = r
             .get("targetInfos")
@@ -1782,6 +1908,7 @@ impl Browser {
         attach_to(&shared, target_id).await?;
         let expect_page = !record_url.is_empty() && record_url != "about:blank";
         settle_new_tab(&shared, expect_page).await;
+        self.target_epoch.fetch_add(1, Ordering::SeqCst);
         tabs_object(&shared).await
     }
 
@@ -1899,7 +2026,7 @@ impl Browser {
     pub async fn active_session(&self) -> Option<String> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
-            Some(inner) => inner.shared.session.lock().await.clone(),
+            Some(inner) => inner.shared.active_session().await,
             None => None,
         }
     }
@@ -1942,12 +2069,19 @@ impl Browser {
         let deadline = Instant::now() + budget;
         let mut wait = Duration::from_millis(50);
         let mut pinned: Option<String> = None;
+        let mut first = true;
         loop {
-            if Instant::now() >= deadline {
+            if !first && Instant::now() >= deadline {
                 return Ok(false);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            match tokio::time::timeout(remaining, self.eval(expression)).await {
+            let eval_budget = if first {
+                remaining.max(Duration::from_millis(25))
+            } else {
+                remaining
+            };
+            first = false;
+            match tokio::time::timeout(eval_budget, self.eval(expression)).await {
                 Ok(Ok(v)) => {
                     if let Some(msg) = self.check_session_pin(&mut pinned).await {
                         return Err(msg);
@@ -1967,51 +2101,6 @@ impl Browser {
             tokio::time::sleep(remaining.min(wait)).await;
             wait = (wait * 2).min(Duration::from_millis(500));
         }
-    }
-
-    /// Navigation history on the active page: `back` / `forward` step one
-    /// entry via `Page.navigateToHistoryEntry`, `reload` replays the current
-    /// one via `Page.reload`. Returns the live `(url, title)` after the
-    /// event-driven load settle. A missing entry is the caller's typed
-    /// error (never a silent no-op).
-    pub async fn history(&self, action: &str) -> Result<Value, String> {
-        let shared = self.shared().await?;
-        if action == "reload" {
-            send_session(&shared, "Page.reload", json!({})).await?;
-            self.wait_for_load(Duration::from_secs(10)).await;
-            return live_url_title(self).await;
-        }
-        if action != "back" && action != "forward" {
-            return Err(format!(
-                "history: unknown action '{action}' (back|forward|reload)"
-            ));
-        }
-        let (_, h) = send_session(&shared, "Page.getNavigationHistory", json!({})).await?;
-        let idx = h.get("currentIndex").and_then(|v| v.as_i64()).unwrap_or(0);
-        let entries = h
-            .get("entries")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let want_idx = if action == "back" { idx - 1 } else { idx + 1 };
-        let entry = if want_idx < 0 {
-            None
-        } else {
-            entries.get(want_idx as usize)
-        };
-        let entry = entry.ok_or(format!("history: no {action} entry (at boundary)"))?;
-        let eid = entry
-            .get("id")
-            .and_then(|v| v.as_i64())
-            .ok_or("history: entry has no id".to_string())?;
-        send_session(
-            &shared,
-            "Page.navigateToHistoryEntry",
-            json!({"entryId": eid}),
-        )
-        .await?;
-        self.wait_for_load(Duration::from_secs(10)).await;
-        live_url_title(self).await
     }
 
     /// Newest-first? No - oldest-first slice of the network ring: the last
@@ -2100,32 +2189,6 @@ impl Browser {
             None => 0,
         }
     }
-
-    /// Current dialog policy (`{accept, promptText}`).
-    pub async fn dialog_policy_get(&self) -> DialogPolicy {
-        let guard = self.state.lock().await;
-        match guard.as_ref() {
-            Some(inner) => inner.shared.dialog_policy.lock().await.clone(),
-            None => DialogPolicy::default(),
-        }
-    }
-
-    /// Set the dialog policy. Applies to the NEXT dialog the reader
-    /// auto-handles (an already-recorded dialog keeps the policy it ran
-    /// under); returns the applied policy.
-    pub async fn dialog_policy_set(
-        &self,
-        accept: bool,
-        prompt_text: Option<String>,
-    ) -> Result<DialogPolicy, String> {
-        let shared = self.shared().await?;
-        let mut p = shared.dialog_policy.lock().await;
-        p.accept = accept;
-        if let Some(t) = prompt_text {
-            p.prompt_text = t;
-        }
-        Ok(p.clone())
-    }
 }
 
 impl Drop for Browser {
@@ -2182,7 +2245,7 @@ fn flatten_frames(node: &Value, out: &mut Vec<Value>) {
 
 /// Truthiness of an evaluated JS value, by the language's own rules: false,
 /// null, undefined-as-error (never reaches here), 0/NaN/""/0n are falsy;
-fn is_truthy(v: &Value) -> bool {
+pub(crate) fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -2190,25 +2253,6 @@ fn is_truthy(v: &Value) -> bool {
         Value::String(s) => !s.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
     }
-}
-
-/// Best-effort live `(url, title)` from the active page after a history step.
-/// Falls back to target-list info when the page will not answer (a committed
-/// history step always answers; the fallback is for a wedged peer).
-async fn live_url_title(browser: &Browser) -> Result<Value, String> {
-    let url = browser
-        .eval("window.location.href")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
-    let title = browser
-        .eval("document.title")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
-    Ok(json!({"ok": true, "url": url, "title": title}))
 }
 
 /// Owns one pending-map slot for the lifetime of the call that inserted it.
@@ -2330,7 +2374,10 @@ async fn send_raw_with_timeout(
                 "cdp: response channel closed",
             ))
         }
-        Err(_) => Err("cdp: response timeout".to_string()),
+        Err(_) => {
+            shared.dead.store(true, Ordering::SeqCst);
+            Err("cdp: response timeout".to_string())
+        }
     }
 }
 
@@ -2338,6 +2385,9 @@ async fn send_raw_with_timeout(
 /// session is gone (closed/crashed target, dropped session state, dead
 /// execution context) and must be invalidated — never reused, never
 /// retried.
+fn should_clear_active_for_detach(active: &Option<(String, String)>, detached_sid: &str) -> bool {
+    active.as_ref().is_some_and(|(s, _)| s == detached_sid)
+}
 fn is_session_death(error: &str) -> bool {
     let l = error.to_lowercase();
     l.contains("session with given id")
@@ -2349,9 +2399,8 @@ fn is_session_death(error: &str) -> bool {
 /// Drop the cached active session/target: a dead session must never be
 /// reused. The next `ensure_session` re-attaches (creating a page when the
 /// farm is empty).
-async fn invalidate_session(shared: &Arc<Shared>) {
-    *shared.session.lock().await = None;
-    *shared.target.lock().await = None;
+async fn invalidate_session(shared: &Arc<Shared>, session: &str) {
+    shared.clear_active_if_session(session).await;
 }
 
 /// Session-scoped send, exactly once. Ensures a page session and sends;
@@ -2367,14 +2416,40 @@ async fn send_session(
     method: &str,
     params: Value,
 ) -> Result<(String, Value), String> {
-    let session = match ensure_session(shared).await {
-        Ok(s) => s,
-        Err(e) if is_session_death(&e) => {
-            return Err(format!(
-                "stale session: {method} may or may not have executed; not retried; the next call re-attaches and repeats only if you choose ({e})"
-            ));
+    let session = if let Ok(fence) = SESSION_FENCE.try_with(|f| f.clone()) {
+        if !Arc::ptr_eq(&fence.shared, shared) {
+            return Err(fence_err());
         }
-        Err(e) => return Err(e),
+        if let Some(stored) = fence.session() {
+            if shared.active_pair().await.is_none() {
+                return Err(fence_err());
+            }
+            stored
+        } else {
+            let s = match ensure_session(shared).await {
+                Ok(s) => s,
+                Err(e) if is_session_death(&e) => {
+                    return Err(format!(
+                        "stale session: {method} may or may not have executed; not retried; the next call re-attaches and repeats only if you choose ({e})"
+                    ));
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(t) = shared.active_target().await {
+                fence.bind_pair(t, s.clone());
+            }
+            s
+        }
+    } else {
+        match ensure_session(shared).await {
+            Ok(s) => s,
+            Err(e) if is_session_death(&e) => {
+                return Err(format!(
+                    "stale session: {method} may or may not have executed; not retried; the next call re-attaches and repeats only if you choose ({e})"
+                ));
+            }
+            Err(e) => return Err(e),
+        }
     };
     match send_raw(shared, method, params, Some(session.clone())).await {
         Ok(v) => Ok((session, v)),
@@ -2382,7 +2457,7 @@ async fn send_session(
             if !is_session_death(&e) {
                 return Err(e);
             }
-            invalidate_session(shared).await;
+            invalidate_session(shared, &session).await;
             Err(format!(
                 "stale session: {method} may or may not have executed; not retried; the next call re-attaches and repeats only if you choose ({e})"
             ))
@@ -2397,7 +2472,7 @@ async fn ensure_session(shared: &Arc<Shared>) -> Result<String, String> {
             "cdp: engine connection closed (reader exited)",
         ));
     }
-    if let Some(s) = shared.session.lock().await.clone() {
+    if let Some(s) = shared.active_session().await {
         return Ok(s);
     }
     let infos = ordered_targets(shared).await?;
@@ -2431,7 +2506,74 @@ async fn ensure_session(shared: &Arc<Shared>) -> Result<String, String> {
 
 /// Attach to a page target, tracking it as the single active page for all
 /// session-scoped (`attach: true`) commands. Returns the new session id.
+async fn tabs_object(shared: &Arc<Shared>) -> Result<Value, String> {
+    ensure_session(shared).await?;
+    let active = shared.active_target().await;
+    let infos = ordered_targets(shared).await?;
+    let mut tabs = Vec::new();
+    for (i, t) in infos.iter().enumerate() {
+        let id = t.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+        let url = t.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        tabs.push(json!({
+            "index": i,
+            "targetId": id,
+            "url": url,
+            "title": title,
+            "active": Some(id.to_string()) == active,
+        }));
+    }
+    Ok(json!({"tabs": tabs}))
+}
+
+async fn page_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
+    let targets = send_raw(shared, "Target.getTargets", json!({}), None).await?;
+    let infos = targets
+        .get("targetInfos")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(infos
+        .into_iter()
+        .filter(|t| {
+            t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && !t
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .starts_with("devtools://")
+        })
+        .collect())
+}
+
+async fn ordered_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
+    let infos = page_targets(shared).await?;
+    let mut order = shared.tab_order.lock().await;
+    {
+        let present: std::collections::HashSet<&str> = infos
+            .iter()
+            .filter_map(|t| t.get("targetId").and_then(|v| v.as_str()))
+            .collect();
+        order.retain(|id| present.contains(id.as_str()));
+        for t in &infos {
+            if let Some(id) = t.get("targetId").and_then(|v| v.as_str()) {
+                if !order.iter().any(|x| x == id) {
+                    order.push(id.to_string());
+                }
+            }
+        }
+    }
+    let rank = |t: &Value| {
+        let id = t.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+        order.iter().position(|x| x == id).unwrap_or(usize::MAX)
+    };
+    let mut sorted = infos;
+    sorted.sort_by_key(rank);
+    Ok(sorted)
+}
+
 async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, String> {
+    let gen = shared.attach_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let attached = send_raw(
         shared,
         "Target.attachToTarget",
@@ -2444,8 +2586,17 @@ async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, Stri
         .and_then(|v| v.as_str())
         .ok_or("cdp: attach returned no sessionId".to_string())?
         .to_string();
-    *shared.session.lock().await = Some(sid.clone());
-    *shared.target.lock().await = Some(target_id.to_string());
+    if let Ok((want, dur)) = TEST_ATTACH_HOLD.try_with(|h| h.clone()) {
+        if want == target_id {
+            tokio::time::sleep(dur).await;
+        }
+    }
+    if !shared
+        .set_active_if_attach_gen(sid.clone(), target_id.to_string(), gen)
+        .await
+    {
+        return Err("cdp: stale attach superseded by a newer attach; retry".to_string());
+    }
     shared.net_inflight.lock().await.clear();
     shared.net_notify.notify_waiters();
     let _ = send_raw(shared, "Page.enable", json!({}), Some(sid.clone())).await;
@@ -2483,153 +2634,122 @@ async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, Stri
         )
         .await;
     }
+    // Per-session calibration probe: compare DOM.getBoxModel border quad vs DOM.getContentQuads (document coords) against scroll.
+    // Must run after session is active so commands are session-scoped.
+    let _ = calibrate_coord_mode(shared, &sid).await;
     Ok(sid)
 }
 
-/// Page targets excluding devtools internals, in STABLE creation order
-/// (first-seen targetId order, not raw CDP order). The position in this
-/// list is the `index` used by the `tabs` tool: the opener stays 0 and
-/// freshly opened tabs append, no matter how CDP shuffles its own list.
-async fn ordered_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
-    let infos = page_targets(shared).await?;
-    let mut order = shared.tab_order.lock().await;
-    {
-        let present: std::collections::HashSet<&str> = infos
-            .iter()
-            .filter_map(|t| t.get("targetId").and_then(|v| v.as_str()))
-            .collect();
-        order.retain(|id| present.contains(id.as_str()));
-        for t in &infos {
-            if let Some(id) = t.get("targetId").and_then(|v| v.as_str()) {
-                if !order.iter().any(|x| x == id) {
-                    order.push(id.to_string());
-                }
-            }
-        }
+async fn calibrate_coord_mode(shared: &Arc<Shared>, session: &str) -> Result<CoordMode, String> {
+    // Probe the documentElement (html) – has a stable box and is always present.
+    // Use root -> querySelector html to get nodeId, then both geometry primitives.
+    let doc = send_raw(
+        shared,
+        "DOM.getDocument",
+        json!({"depth": 0, "pierce": false}),
+        Some(session.to_string()),
+    )
+    .await?;
+    let root_id = doc
+        .get("root")
+        .and_then(|r| r.get("nodeId"))
+        .and_then(|v| v.as_i64())
+        .ok_or("calibrate: no root nodeId")?;
+    let sel = send_raw(
+        shared,
+        "DOM.querySelector",
+        json!({"nodeId": root_id, "selector": "html"}),
+        Some(session.to_string()),
+    )
+    .await?;
+    let node_id = sel.get("nodeId").and_then(|v| v.as_i64()).unwrap_or(0);
+    if node_id == 0 {
+        return Err("calibrate: html element not found".to_string());
     }
-    let rank = |t: &Value| {
-        let id = t.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
-        order.iter().position(|x| x == id).unwrap_or(usize::MAX)
+    let bm = send_raw(
+        shared,
+        "DOM.getBoxModel",
+        json!({"nodeId": node_id}),
+        Some(session.to_string()),
+    )
+    .await?;
+    let border = bm
+        .get("model")
+        .and_then(|m| m.get("border"))
+        .and_then(|q| q.as_array())
+        .ok_or("calibrate: no border quad")?;
+    if border.len() < 8 {
+        return Err("calibrate: border quad len <8".to_string());
+    }
+    let bx = border[0].as_f64().ok_or("calibrate: non-numeric border")?;
+    let by = border[1].as_f64().ok_or("calibrate: non-numeric border")?;
+    // ContentQuads is defined as document coordinates for the probe.
+    let cq = send_raw(
+        shared,
+        "DOM.getContentQuads",
+        json!({"nodeId": node_id}),
+        Some(session.to_string()),
+    )
+    .await?;
+    let quads = cq
+        .get("quads")
+        .and_then(|q| q.as_array())
+        .ok_or("calibrate: no quads")?;
+    let first = quads
+        .first()
+        .and_then(|q| q.as_array())
+        .ok_or("calibrate: no first quad")?;
+    if first.len() < 8 {
+        return Err("calibrate: first quad len <8".to_string());
+    }
+    let cx = first[0].as_f64().ok_or("calibrate: non-numeric quad")?;
+    let cy = first[1].as_f64().ok_or("calibrate: non-numeric quad")?;
+    // Scroll offset from layout metrics (document scroll).
+    let lm = send_raw(
+        shared,
+        "Page.getLayoutMetrics",
+        json!({}),
+        Some(session.to_string()),
+    )
+    .await
+    .ok();
+    let (scroll_x, scroll_y) = if let Some(v) = lm {
+        let vp = v.get("cssLayoutViewport");
+        let sx = vp
+            .and_then(|vp| vp.get("pageX"))
+            .and_then(|n| n.as_f64())
+            .unwrap_or(0.0);
+        let sy = vp
+            .and_then(|vp| vp.get("pageY"))
+            .and_then(|n| n.as_f64())
+            .unwrap_or(0.0);
+        (sx, sy)
+    } else {
+        // Fallback to Runtime evaluate if metrics unavailable.
+        let r = send_raw(
+            shared,
+            "Runtime.evaluate",
+            json!({"expression": "[window.scrollX, window.scrollY]", "returnByValue": true}),
+            Some(session.to_string()),
+        )
+        .await
+        .ok();
+        let arr = r
+            .and_then(|v| v.get("result").and_then(|o| o.get("value")).cloned())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let sx = arr.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let sy = arr.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        (sx, sy)
     };
-    let mut sorted = infos;
-    sorted.sort_by_key(rank);
-    Ok(sorted)
+    let mode = decide_coord_mode((bx, by), (cx, cy), (scroll_x, scroll_y), 1.5)
+        .map_err(|e| format!("calibrate: {e}"))?;
+    *shared.coord_mode.lock().await = Some(mode);
+    Ok(mode)
 }
 
-/// Page targets excluding devtools internals, in raw CDP order (unstable -
-/// use `ordered_targets` for anything index-facing).
-async fn page_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
-    let targets = send_raw(shared, "Target.getTargets", json!({}), None).await?;
-    let infos = targets
-        .get("targetInfos")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    Ok(infos
-        .into_iter()
-        .filter(|t| {
-            t.get("type").and_then(|v| v.as_str()) == Some("page")
-                && !t
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .starts_with("devtools://")
-        })
-        .collect())
-}
-
-async fn tabs_object(shared: &Arc<Shared>) -> Result<Value, String> {
-    ensure_session(shared).await?;
-    let active = shared.target.lock().await.clone();
-    let infos = ordered_targets(shared).await?;
-    let live = live_page_info(shared).await;
-    let mut tabs = Vec::new();
-    for (i, t) in infos.iter().enumerate() {
-        let tid = t.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
-        let is_active = Some(tid.to_string()) == active;
-        let (url, title) = if is_active {
-            if let Some((u, ti)) = live.clone() {
-                (u, ti)
-            } else {
-                (
-                    t.get("url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    t.get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                )
-            }
-        } else {
-            (
-                t.get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                t.get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            )
-        };
-        tabs.push(json!({
-            "index": i,
-            "url": url,
-            "title": title,
-            "active": is_active,
-        }));
-    }
-    Ok(json!({"tabs": tabs, "ok": true}))
-}
-
-/// Best-effort live `(url, title)` from the active page session. Returns
-/// None when the page will not answer (caller falls back to target info).
-async fn live_page_info(shared: &Arc<Shared>) -> Option<(String, String)> {
-    let session = shared.session.lock().await.clone()?;
-    let eval = |expr: &str| {
-        let shared = shared.clone();
-        let session = session.clone();
-        let expr = expr.to_string();
-        async move {
-            let r = tokio::time::timeout(
-                Duration::from_secs(5),
-                send_raw(
-                    &shared,
-                    "Runtime.evaluate",
-                    json!({"expression": expr, "returnByValue": true}),
-                    Some(session),
-                ),
-            )
-            .await
-            .ok()?
-            .ok()?;
-            if r.get("exceptionDetails").is_some() {
-                return None;
-            }
-            r.get("result")
-                .and_then(|o| o.get("value"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        }
-    };
-    let url = eval("window.location.href").await?;
-    if url.is_empty() {
-        return None;
-    }
-    let title = eval("document.title").await.unwrap_or_default();
-    Some((url, title))
-}
-
-/// Bounded settle for the active page after a tab switch/creation.
-/// When `expect_page` is true (the target record names a real URL), waits
-/// until the live page reports a committed, non-blank URL (20s cap): a
-/// fresh tab evaluates to "" / about:blank until its navigation commits,
-/// and returning earlier strands the next tool on the blank page. When
-/// false (a legitimate about:blank tab), returns on first non-empty href.
 async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
-    let session = match shared.session.lock().await.clone() {
+    let session = match shared.active_session().await {
         Some(s) => s,
         None => return,
     };
@@ -2676,7 +2796,8 @@ async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
 }
 
 /// Push one message onto the console ring, evicting the oldest when full.
-async fn push_console(shared: &Arc<Shared>, msg: ConsoleMsg) {
+async fn push_console(shared: &Arc<Shared>, mut msg: ConsoleMsg) {
+    msg.text = cap_console_text(&msg.text);
     let mut q = shared.console.lock().await;
     if q.len() >= CONSOLE_CAP {
         q.pop_front();
@@ -3036,13 +3157,14 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                     let s = s.to_string();
                     shared.extra_sessions.lock().await.retain(|_, v| *v != s);
                 }
-                let active_target = shared.target.lock().await.clone();
-                let active_session = shared.session.lock().await.clone();
-                let names_active = tid.is_some_and(|t| Some(t) == active_target.as_deref())
-                    || sid.is_some_and(|s| Some(s) == active_session.as_deref());
-                if names_active {
-                    *shared.session.lock().await = None;
-                    *shared.target.lock().await = None;
+                // Clear active only on sessionId equality; never by target-only.
+                // Snapshot+decision under one lock so a concurrent re-attach cannot
+                // be cleared by a stale detach event.
+                if let Some(detached_sid) = sid {
+                    let mut guard = shared.active.lock().await;
+                    if should_clear_active_for_detach(&guard, detached_sid) {
+                        *guard = None;
+                    }
                 }
             }
             continue;
@@ -3101,8 +3223,7 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
     }
     shared.dead.store(true, Ordering::SeqCst);
     shared.pending.lock().unwrap().clear();
-    *shared.session.lock().await = None;
-    *shared.target.lock().await = None;
+    shared.clear_active().await;
     shared.extra_sessions.lock().await.clear();
 }
 
@@ -3527,15 +3648,18 @@ async fn launch_owned_chromium_once() -> Result<Inner, String> {
     let remaining = startup_remaining(start, deadline).ok_or_else(|| {
         format!("timeout waiting for chromium ws connect on {ws_url}: startup budget exhausted")
     })?;
-    let (ws, _) = tokio::time::timeout(remaining, connect_async(ws_request))
-        .await
-        .map_err(|_| {
-            format!(
-                "ws connect {ws_url} timed out after {}ms of remaining startup budget",
-                remaining.as_millis()
-            )
-        })?
-        .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+    let (ws, _) = tokio::time::timeout(
+        remaining,
+        connect_async_with_config(ws_request, Some(cdp_ws_config()), false),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "ws connect {ws_url} timed out after {}ms of remaining startup budget",
+            remaining.as_millis()
+        )
+    })?
+    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
     check_chromium_child(&mut guard)?;
     if start.elapsed() >= deadline {
         return Err(format!(
@@ -4229,6 +4353,7 @@ mod job {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+    use tokio_tungstenite::connect_async;
 
     /// Rig for timeout/atomicity proofs: a real WS pair whose server side
     /// NEVER answers (black-hole peer, local only), plus a sleeper child
@@ -4294,6 +4419,10 @@ mod tests {
             pid: Mutex::new(Some(pid)),
             launch_lock: AsyncMutex::new(()),
             respawn_used: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            target_epoch: AtomicU64::new(0),
+            quarantine_epoch_seq: AtomicU64::new(0),
+            quarantine: Mutex::new(None),
             refs: AsyncMutex::new(HashMap::new()),
             snap_url: AsyncMutex::new(String::new()),
             ref_seq: AtomicUsize::new(0),
@@ -4424,6 +4553,10 @@ mod tests {
             pid: Mutex::new(Some(pid)),
             launch_lock: AsyncMutex::new(()),
             respawn_used: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            target_epoch: AtomicU64::new(0),
+            quarantine_epoch_seq: AtomicU64::new(0),
+            quarantine: Mutex::new(None),
             refs: AsyncMutex::new(HashMap::new()),
             snap_url: AsyncMutex::new(String::new()),
             ref_seq: AtomicUsize::new(0),
@@ -4527,73 +4660,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// The scratch diff tab is requested with `background:true` ONLY. An
-    /// engine that rejects the parameter gets a typed error and NO second,
-    /// foreground `Target.createTarget`: an activating tab on an attached
-    /// engine is exactly what the owner forbids. Hermetic (the peer answers
-    /// the rejection a real engine sends).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn scratch_target_refuses_foreground_fallback() {
-        let rig = recording_rig().await;
-        let opts = crate::visual::DiffOpts::default();
-        let env =
-            match crate::visual::png_diff(&rig.browser, b"not-a-png", b"not-a-png", &opts).await {
-                Ok(_) => panic!("a rejected background parameter must not create a target"),
-                Err(e) => e.envelope(),
-            };
-        let prose = env
-            .pointer("/content/0/text")
-            .and_then(|t| t.as_str())
-            .unwrap_or("");
-        assert!(
-            prose.contains("scratch_background_unsupported"),
-            "typed refusal prose: {env}"
-        );
-        assert_eq!(
-            env.pointer("/structuredContent/code"),
-            Some(&json!("scratch_background_unsupported")),
-            "typed code: {env}"
-        );
-        let calls: Vec<(String, Value)> = rig
-            .sent
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| {
-                (
-                    e.get("method")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    e.pointer("/params").cloned().unwrap_or(Value::Null),
-                )
-            })
-            .collect();
-        let created: Vec<&(String, Value)> = calls
-            .iter()
-            .filter(|(m, _)| m == "Target.createTarget")
-            .collect();
-        assert_eq!(
-            created.len(),
-            1,
-            "exactly one createTarget attempt, no foreground retry: {calls:?}"
-        );
-        assert_eq!(
-            created[0].1.get("background"),
-            Some(&json!(true)),
-            "the attempt carried background:true: {calls:?}"
-        );
-        assert!(
-            !calls.iter().any(|(m, _)| m == "Target.attachToTarget"),
-            "no target was created, so nothing was attached: {calls:?}"
-        );
-        assert!(
-            !calls.iter().any(|(m, _)| m == "Target.closeTarget"),
-            "no target was created, so nothing needed closing: {calls:?}"
-        );
-        rig.shutdown().await;
-    }
-
     fn drain_count(v: &Value) -> usize {
         v.get("messages")
             .and_then(|m| m.as_array())
@@ -4601,10 +4667,6 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// F6 proof: an unanswered call must not leave its `tx` in the pending
-    /// map. Pre-fix the timeout path returns without removing the entry (it
-    /// is removed only if a late response arrives, which never happens for
-    /// a dead peer): one leaked entry per timed-out call.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn send_raw_cleans_pending_on_timeout() {
         let rig = rig().await;
@@ -4621,7 +4683,25 @@ mod tests {
             rig.shared.pending.lock().unwrap().is_empty(),
             "pending map leaked the timed-out call"
         );
+        assert!(
+            rig.shared.dead.load(Ordering::SeqCst),
+            "timeout must mark connection dead so next call recovers via typed engine_dead"
+        );
         rig.shutdown().await;
+    }
+
+    #[test]
+    fn decide_coord_mode_viewport_document_and_ambiguous() {
+        // Viewport mode: border ~= content - scroll
+        let mode = decide_coord_mode((10.0, 20.0), (110.0, 220.0), (100.0, 200.0), 1.5).unwrap();
+        assert_eq!(mode, CoordMode::Viewport);
+        // Document mode: border ~= content
+        let mode2 = decide_coord_mode((110.0, 220.0), (110.0, 220.0), (100.0, 200.0), 1.5).unwrap();
+        assert_eq!(mode2, CoordMode::Document);
+        // Ambiguous: border matches neither
+        assert!(decide_coord_mode((50.0, 50.0), (110.0, 220.0), (100.0, 200.0), 1.5).is_err());
+        // Ambiguous zero-scroll case where both viewport and doc coincide
+        assert!(decide_coord_mode((10.0, 10.0), (10.0, 10.0), (0.0, 0.0), 1.5).is_err());
     }
 
     /// Clipping a call from OUTSIDE (`tokio::time::timeout` around it) drops
@@ -4878,8 +4958,7 @@ mod tests {
                 b.shared()
                     .await
                     .expect("shared")
-                    .session
-                    .lock()
+                    .active_session()
                     .await
                     .is_none(),
                 "the corpse is invalidated ({msg})"
@@ -5198,7 +5277,7 @@ mod tests {
         let b = wrap_attached(inner);
         b.ensure_network().await.expect("enable on S1");
         let shared = b.shared().await.expect("shared");
-        let s1 = shared.session.lock().await.clone().expect("S1 tracked");
+        let s1 = shared.active_session().await.expect("S1 tracked");
         assert_eq!(
             enable_sessions.lock().unwrap().as_slice(),
             std::slice::from_ref(&s1),
@@ -5447,6 +5526,10 @@ mod tests {
             pid: Mutex::new(None),
             launch_lock: AsyncMutex::new(()),
             respawn_used: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            target_epoch: AtomicU64::new(0),
+            quarantine_epoch_seq: AtomicU64::new(0),
+            quarantine: Mutex::new(None),
             refs: AsyncMutex::new(HashMap::new()),
             snap_url: AsyncMutex::new(String::new()),
             ref_seq: AtomicUsize::new(0),
@@ -5564,6 +5647,223 @@ mod tests {
         {
             let _ = ext_child.kill().await;
         }
+        for t in fake.tasks {
+            t.abort();
+        }
+    }
+
+    async fn fake_cdp_two_targets(second: Arc<std::sync::atomic::AtomicBool>) -> FakeCdp {
+        let detach_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback bind");
+        let port = ln.local_addr().expect("loopback addr").port();
+        let flag = detach_seen.clone();
+        let srv = tokio::spawn(async move {
+            while let Ok((s, _)) = ln.accept().await {
+                let flag = flag.clone();
+                let second = second.clone();
+                tokio::spawn(async move {
+                    let mut ws = match tokio_tungstenite::accept_async(s).await {
+                        Ok(w) => w,
+                        Err(_) => return,
+                    };
+                    while let Some(msg) = ws.next().await {
+                        let text = match msg {
+                            Ok(Message::Text(t)) => t.to_string(),
+                            Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
+                            _ => continue,
+                        };
+                        let v: Value = match serde_json::from_str(&text) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        let id = match v.get("id").and_then(|i| i.as_u64()) {
+                            Some(i) => i,
+                            None => continue,
+                        };
+                        let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                        if method == "Target.detachFromTarget" {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                        let result = match method {
+                            "Target.getTargets" => {
+                                let tid = if second.load(Ordering::SeqCst) {
+                                    "T2"
+                                } else {
+                                    "T1"
+                                };
+                                json!({"targetInfos": [
+                                    {"targetId": tid, "type": "page",
+                                     "url": "about:blank", "title": "fake"}
+                                ]})
+                            }
+                            "Target.attachToTarget" => {
+                                let sid = if second.load(Ordering::SeqCst) {
+                                    "S2"
+                                } else {
+                                    "S1"
+                                };
+                                json!({"sessionId": sid})
+                            }
+                            "Runtime.evaluate" => {
+                                let sid = v
+                                    .get("sessionId")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("none")
+                                    .to_string();
+                                json!({"result": {"type": "string", "value": sid}})
+                            }
+                            _ => json!({}),
+                        };
+                        let _ = ws
+                            .send(Message::Text(
+                                json!({"id": id, "result": result}).to_string().into(),
+                            ))
+                            .await;
+                    }
+                });
+            }
+        });
+        FakeCdp {
+            ws_url: format!("ws://127.0.0.1:{port}/"),
+            detach_seen,
+            tasks: vec![srv],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_close_does_not_clear_newer_poison_epoch() {
+        let fake = fake_cdp_withholding(&["Target.detachFromTarget"]).await;
+        let inner = attach(&fake.ws_url).await.expect("attach");
+        let b = Arc::new(wrap_attached(inner));
+        let _ = b.eval("1+1").await.expect("session up");
+        let bc = b.clone();
+        let close_task = tokio::spawn(async move { bc.close().await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _epoch = b.begin_poison_capture().await;
+        assert!(b.capture_quarantined(), "second poison epoch is live");
+        let _ = close_task.await.expect("close task done");
+        assert!(
+            b.capture_quarantined(),
+            "newer poison epoch survives the late close"
+        );
+        for t in fake.tasks {
+            t.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn poison_reaper_must_not_invalidate_reinstalled_engine() {
+        let fake = fake_cdp().await;
+        let inner = attach(&fake.ws_url).await.expect("attach");
+        let b = wrap_attached(inner);
+        let _ = b.eval("1+1").await.expect("session up");
+        let binding = b.begin_poison_capture().await;
+        b.close().await.expect("close old engine");
+        let inner2 = attach(&fake.ws_url).await.expect("attach replacement");
+        let shared2 = inner2.shared.clone();
+        b.install(inner2).await;
+        b.invalidate_poisoned(&binding).await;
+        let live = b
+            .state
+            .lock()
+            .await
+            .as_ref()
+            .map(|inner| Arc::ptr_eq(&inner.shared, &shared2))
+            .unwrap_or(false);
+        assert!(live, "reinstalled engine survives the stale reaper");
+        let _ = b.eval("1+1").await.expect("replacement engine answers");
+        b.close().await.expect("close replacement");
+        for t in fake.tasks {
+            t.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fenced_send_must_not_migrate_after_detach_reattach() {
+        let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fake = fake_cdp_two_targets(second.clone()).await;
+        let inner = attach(&fake.ws_url).await.expect("attach");
+        let shared = inner.shared.clone();
+        let b = wrap_attached(inner);
+        let _ = b.eval("1+1").await.expect("session up on T1");
+        let fence = b.session_fence_token().await.expect("fence token");
+        assert_eq!(fence.target(), Some("T1".to_string()), "fence bound to T1");
+        second.store(true, Ordering::SeqCst);
+        invalidate_session(&shared, "S1").await;
+        let r = fence
+            .scope(send_session(
+                &shared,
+                "Runtime.evaluate",
+                json!({"expression": "1+1", "returnByValue": true}),
+            ))
+            .await;
+        assert!(
+            r.is_err(),
+            "fenced send must refuse the migrated target: {r:?}"
+        );
+        let err = r.unwrap_err();
+        assert!(err.contains("fenced"), "typed fence refusal: {err}");
+        b.close().await.expect("close");
+        for t in fake.tasks {
+            t.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn attach_pair_never_torn_under_interleaved_attach() {
+        let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fake = fake_cdp_two_targets(second.clone()).await;
+        let inner = attach(&fake.ws_url).await.expect("attach");
+        let shared = inner.shared.clone();
+        let b = Arc::new(wrap_attached(inner));
+        let _ = b.eval("1+1").await.expect("session up on T1");
+        let fence = b.session_fence_token().await.expect("fence token");
+        assert_eq!(fence.target(), Some("T1".to_string()), "fence bound to T1");
+        let sh = shared.clone();
+        let delayed = tokio::spawn(
+            TEST_ATTACH_HOLD.scope(("T1".to_string(), Duration::from_millis(700)), async move {
+                attach_to(&sh, "T1").await
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        second.store(true, Ordering::SeqCst);
+        let sid2 = attach_to(&shared, "T2").await.expect("attach T2 completes");
+        assert_eq!(sid2, "S2");
+        let _ = delayed.await.expect("delayed attach finishes");
+        let (sess, tgt) = match shared.active_pair().await {
+            Some((s, t)) => (Some(s), Some(t)),
+            None => (None, None),
+        };
+        let consistent = matches!(
+            (sess.as_deref(), tgt.as_deref()),
+            (Some("S1"), Some("T1")) | (Some("S2"), Some("T2"))
+        );
+        assert!(
+            consistent,
+            "session/target pair is torn: session={sess:?} target={tgt:?}"
+        );
+        let sh2 = shared.clone();
+        let r = fence
+            .scope(send_session(
+                &sh2,
+                "Runtime.evaluate",
+                json!({"expression": "1+1", "returnByValue": true}),
+            ))
+            .await;
+        match r {
+            Ok((sid, v)) => {
+                assert_eq!(sid, "S1", "fenced send stayed on the T1 session");
+                assert_eq!(
+                    v.pointer("/result/value").and_then(|x| x.as_str()),
+                    Some("S1"),
+                    "engine executed on S1: {v}"
+                );
+            }
+            Err(e) => panic!("fenced send must run on its own session, got: {e}"),
+        }
+        b.close().await.expect("close");
         for t in fake.tasks {
             t.abort();
         }
@@ -6081,5 +6381,37 @@ mod tests {
             OWNED_LAUNCH_ATTEMPTS,
             "an always-retryable failure must run exactly the bound"
         );
+    }
+
+    #[test]
+    fn b3_detach_requires_session_id_equality_not_target_only() {
+        let active = Some(("newSid".to_string(), "currentTarget".to_string()));
+        assert!(
+            !should_clear_active_for_detach(&active, "oldSid"),
+            "detach(oldSid,currentTarget) must not clear active=(newSid,currentTarget)"
+        );
+        assert!(
+            should_clear_active_for_detach(&active, "newSid"),
+            "detach(newSid,currentTarget) must clear active=(newSid,currentTarget)"
+        );
+        assert!(
+            !should_clear_active_for_detach(&None, "newSid"),
+            "no active pair means nothing to clear"
+        );
+    }
+
+    #[test]
+    fn bf1_cdp_ws_config_covers_declared_capture_maxima() {
+        let cfg = cdp_ws_config();
+        const MAX_CAPTURE_B64_LEN: usize = 341_333_392;
+        const MAX_CLIP_PIXELS_BYTES_EQUIV: usize = 64_000_000; // 64Mpx documented; base64 payload bound is the binding ceiling
+                                                               // 341,333,392-char base64 payload + 1,048,576 bytes headroom = 342,381,968 bytes.
+        let min = MAX_CAPTURE_B64_LEN + 1_048_576;
+        assert_eq!(cfg.max_message_size, Some(min));
+        assert_eq!(cfg.max_frame_size, Some(min));
+        assert!(cfg.max_message_size.unwrap() >= MAX_CAPTURE_B64_LEN);
+        assert!(cfg.max_frame_size.unwrap() >= MAX_CAPTURE_B64_LEN);
+        // explicit memory bound documented: one inbound frame/message may allocate up to ~342 MiB.
+        assert!(cfg.max_message_size.unwrap() >= MAX_CLIP_PIXELS_BYTES_EQUIV);
     }
 }

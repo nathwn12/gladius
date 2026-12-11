@@ -279,7 +279,7 @@ jobs:
       # release build is needed by the two commands that consume the binary.
       - name: build release for advisory suites
         if: steps.scope.outputs.code == 'true'
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features selftest
       - name: cargo test release
         id: cargo_test_release
         if: steps.scope.outputs.code == 'true'

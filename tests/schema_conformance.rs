@@ -356,7 +356,7 @@ fn schema_conformance_all_tools() {
         .get("tools")
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "25 tools listed");
+    assert_eq!(tools.len(), 14, "14 tools listed");
     let mut schemas: HashMap<String, Value> = HashMap::new();
     for t in tools {
         let n = t.get("name").and_then(|n| n.as_str()).unwrap().to_string();
@@ -370,13 +370,6 @@ fn schema_conformance_all_tools() {
         &mut covered,
         "navigate",
         json!({"url": http_url}),
-    );
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "history",
-        json!({"action": "reload"}),
     );
     do_check(&mut c, &schemas, &mut covered, "snapshot", json!({}));
     {
@@ -420,56 +413,10 @@ fn schema_conformance_all_tools() {
         &mut c,
         &schemas,
         &mut covered,
-        "hover",
-        json!({"element": "#toggle"}),
-    );
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "select",
-        json!({"element": "#color", "value": "g"}),
-    );
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "key",
-        json!({"key": "Escape"}),
-    );
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
         "evaluate",
         json!({"expression": "1+1"}),
     );
     do_check(&mut c, &schemas, &mut covered, "wait_for", json!({"ms": 0}));
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "viewport",
-        json!({"width": 800, "height": 600}),
-    );
-    {
-        let r = c.call("viewport", json!({"reset": true}));
-        assert!(!is_error(&r), "viewport reset ok: {r}");
-        assert_conforms(
-            "viewport",
-            &structured(&r),
-            &schemas["viewport"],
-            &json!({"reset": true}),
-        );
-        covered.insert("viewport".to_string());
-    }
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "tabs",
-        json!({"action": "list"}),
-    );
     do_check(
         &mut c,
         &schemas,
@@ -497,24 +444,6 @@ fn schema_conformance_all_tools() {
             &json!({"action": "select"}),
         );
         covered.insert("targets".to_string());
-    }
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "dialog",
-        json!({"action": "get"}),
-    );
-    {
-        let r = c.call("dialog", json!({"action": "policy", "accept": true}));
-        assert!(!is_error(&r), "dialog policy ok: {r}");
-        assert_conforms(
-            "dialog",
-            &structured(&r),
-            &schemas["dialog"],
-            &json!({"action": "policy"}),
-        );
-        covered.insert("dialog".to_string());
     }
     do_check(
         &mut c,
@@ -552,27 +481,10 @@ fn schema_conformance_all_tools() {
         );
         covered.insert("console".to_string());
     }
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "cdp",
-        json!({"method": "Browser.getVersion"}),
-    );
     c.call(
         "evaluate",
         json!({"expression": "document.body.insertAdjacentHTML('beforeend', '<input type=file id=upfile>'); 'added'"}),
     );
-    {
-        let existing = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
-        do_check(
-            &mut c,
-            &schemas,
-            &mut covered,
-            "upload",
-            json!({"element": "#upfile", "paths": [existing]}),
-        );
-    }
     do_check(
         &mut c,
         &schemas,
@@ -584,59 +496,6 @@ fn schema_conformance_all_tools() {
         &mut c,
         &schemas,
         &mut covered,
-        "storage",
-        json!({"action": "get", "scope": "all"}),
-    );
-    {
-        let r = c.call(
-            "storage",
-            json!({"action": "set", "scope": "localStorage", "items": {"conf-key": "conf-val"}}),
-        );
-        assert!(!is_error(&r), "storage set ok: {r}");
-        assert_conforms(
-            "storage",
-            &structured(&r),
-            &schemas["storage"],
-            &json!({"action": "set"}),
-        );
-        covered.insert("storage".to_string());
-    }
-    {
-        let r = c.call(
-            "storage",
-            json!({"action": "clear", "scope": "localStorage"}),
-        );
-        assert!(!is_error(&r), "storage clear ok: {r}");
-        assert_conforms(
-            "storage",
-            &structured(&r),
-            &schemas["storage"],
-            &json!({"action": "clear"}),
-        );
-    }
-    {
-        let sp = dir.path().join("store.json").to_string_lossy().to_string();
-        let r = c.call("storage", json!({"action": "save", "path": sp}));
-        assert!(!is_error(&r), "storage save ok: {r}");
-        assert_conforms(
-            "storage",
-            &structured(&r),
-            &schemas["storage"],
-            &json!({"action": "save"}),
-        );
-        let r2 = c.call("storage", json!({"action": "load", "path": sp}));
-        assert!(!is_error(&r2), "storage load ok: {r2}");
-        assert_conforms(
-            "storage",
-            &structured(&r2),
-            &schemas["storage"],
-            &json!({"action": "load"}),
-        );
-    }
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
         "assert_layout",
         json!({"selector": "#toggle"}),
     );
@@ -647,75 +506,6 @@ fn schema_conformance_all_tools() {
         "layout",
         json!({"selector": "#toggle"}),
     );
-    do_check(
-        &mut c,
-        &schemas,
-        &mut covered,
-        "visual",
-        json!({"action": "list"}),
-    );
-    {
-        let r = c.call("visual", json!({"action": "save", "name": "conf"}));
-        assert!(!is_error(&r), "visual save ok: {r}");
-        assert_conforms(
-            "visual",
-            &structured(&r),
-            &schemas["visual"],
-            &json!({"action": "save"}),
-        );
-        covered.insert("visual".to_string());
-    }
-    {
-        let r = c.call("visual", json!({"action": "compare", "name": "conf"}));
-        assert!(!is_error(&r), "visual compare ok: {r}");
-        assert_conforms(
-            "visual",
-            &structured(&r),
-            &schemas["visual"],
-            &json!({"action": "compare"}),
-        );
-    }
-    {
-        let r = c.call("visual", json!({"action": "delete", "name": "conf"}));
-        assert!(!is_error(&r), "visual delete ok: {r}");
-        assert_conforms(
-            "visual",
-            &structured(&r),
-            &schemas["visual"],
-            &json!({"action": "delete"}),
-        );
-    }
-    {
-        let r = c.call("tabs", json!({"action": "new", "url": http_url}));
-        assert!(!is_error(&r), "tabs new ok: {r}");
-        assert_conforms(
-            "tabs",
-            &structured(&r),
-            &schemas["tabs"],
-            &json!({"action": "new"}),
-        );
-        covered.insert("tabs".to_string());
-    }
-    {
-        let r = c.call("tabs", json!({"action": "select", "index": 0}));
-        assert!(!is_error(&r), "tabs select ok: {r}");
-        assert_conforms(
-            "tabs",
-            &structured(&r),
-            &schemas["tabs"],
-            &json!({"action": "select"}),
-        );
-    }
-    {
-        let r = c.call("tabs", json!({"action": "close", "index": 1}));
-        assert!(!is_error(&r), "tabs close ok: {r}");
-        assert_conforms(
-            "tabs",
-            &structured(&r),
-            &schemas["tabs"],
-            &json!({"action": "close"}),
-        );
-    }
     do_check(&mut c, &schemas, &mut covered, "close", json!({}));
 
     let expected: HashSet<String> = [
@@ -727,23 +517,12 @@ fn schema_conformance_all_tools() {
         "evaluate",
         "wait_for",
         "targets",
-        "dialog",
-        "history",
         "network",
-        "cdp",
         "console",
-        "upload",
         "fetch_text",
-        "hover",
-        "select",
-        "key",
-        "viewport",
-        "tabs",
         "close",
-        "storage",
         "assert_layout",
         "layout",
-        "visual",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -755,7 +534,7 @@ fn schema_conformance_all_tools() {
         expected.difference(&covered).collect::<Vec<_>>(),
         covered.difference(&expected).collect::<Vec<_>>()
     );
-    assert_eq!(schemas.len(), 25, "25 schemas");
+    assert_eq!(schemas.len(), 14, "14 schemas");
     let closed = structured(&c.call("close", json!({})));
     assert_eq!(
         closed.get("ok"),

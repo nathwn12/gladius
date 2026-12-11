@@ -5,12 +5,21 @@ mod capture;
 mod fetch;
 mod layout;
 mod mcp;
+#[cfg(feature = "selftest")]
 mod selftest;
 mod tools;
-mod visual;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(16 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("server runtime");
+    let code = runtime.block_on(run());
+    std::process::exit(code);
+}
+
+async fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Ok(expected) = std::env::var("GLADIUS_EXPECTED_VERSION") {
         let actual = env!("CARGO_PKG_VERSION");
@@ -52,6 +61,7 @@ async fn main() {
                 1
             }
         },
+        #[cfg(feature = "selftest")]
         Some("selftest") => {
             let handle = std::thread::Builder::new()
                 .name("gladius-selftest".to_string())
@@ -71,6 +81,11 @@ async fn main() {
                 }
             }
         }
+        #[cfg(not(feature = "selftest"))]
+        Some("selftest") => {
+            eprintln!("[gladius] selftest is not built into this binary; rebuild with --features selftest");
+            2
+        }
         Some("--version") | Some("version") => {
             let stamp = match env!("GLADIUS_GIT_DIRTY") {
                 "1" => "-dirty",
@@ -88,5 +103,5 @@ async fn main() {
             2
         }
     };
-    std::process::exit(code);
+    code
 }

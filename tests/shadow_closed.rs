@@ -174,7 +174,6 @@ fn closed_shadow_target_is_typed_not_not_found() {
 
     for (tool, args) in [
         ("type", json!({"element": "#inner", "text": "x"})),
-        ("hover", json!({"element": "#inner"})),
         ("layout", json!({"selector": "#inner"})),
     ] {
         let r = c.call(tool, args);

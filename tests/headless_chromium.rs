@@ -327,7 +327,7 @@ fn headless_owned_e2e_navigate_snapshot_screenshot() {
                 .map(|s| s.to_string())
         })
         .collect();
-    assert_eq!(names.len(), 25, "exactly the 25 tools: {names:?}");
+    assert_eq!(names.len(), 14, "exactly the 14 tools: {names:?}");
 
     let nav = c.call(
         "navigate",
@@ -354,7 +354,11 @@ fn headless_owned_e2e_navigate_snapshot_screenshot() {
         "shell token in the UA string, got: {ua}"
     );
 
-    let shot = c.call("screenshot", json!({}), Duration::from_secs(60));
+    let shot = c.call(
+        "screenshot",
+        json!({"inline": true}),
+        Duration::from_secs(60),
+    );
     assert!(shot.get("isError").is_none(), "screenshot ok");
     let img = shot
         .get("content")

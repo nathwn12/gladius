@@ -176,111 +176,6 @@ pub async fn run() -> i32 {
     let empty2 = content_text(&crate::tools::call("console", &serde_json::json!({}), &b).await);
     check("console-drained", empty2.contains("\"total\":0"), &empty2);
 
-    let up1 = dir.path().join("upload.txt");
-    let up2 = dir.path().join("upload2.txt");
-    if let Err(e) = std::fs::write(&up1, "gladius-upload-probe-1") {
-        println!("SELFTEST setup: FAIL write upload file: {e}");
-        return 1;
-    }
-    if let Err(e) = std::fs::write(&up2, "gladius-upload-probe-2") {
-        println!("SELFTEST setup: FAIL write upload file: {e}");
-        return 1;
-    }
-    let up1s = up1.to_string_lossy().replace('\\', "/");
-    let up2s = up2.to_string_lossy().replace('\\', "/");
-    let up = crate::tools::call(
-        "upload",
-        &serde_json::json!({"element": "#file", "paths": [up1s]}),
-        &b,
-    )
-    .await;
-    check("upload", up.get("isError").is_none(), &up.to_string());
-    let flen = content_text(
-        &crate::tools::call(
-            "evaluate",
-            &serde_json::json!({"expression": "document.getElementById('file').files.length"}),
-            &b,
-        )
-        .await,
-    );
-    check("upload-files", flen.contains('1'), &flen);
-    let fname = content_text(
-        &crate::tools::call(
-            "evaluate",
-            &serde_json::json!({"expression": "document.getElementById('file').files[0].name"}),
-            &b,
-        )
-        .await,
-    );
-    check("upload-name", fname.contains("upload.txt"), &fname);
-
-    let snap2 = content_text(&crate::tools::call("snapshot", &serde_json::json!({}), &b).await);
-    let uref = snap2
-        .lines()
-        .find(|l| l.contains("(input)"))
-        .and_then(|l| {
-            let i = l.find("[@")? + 2;
-            let j = l[i..].find(']')?;
-            Some(l[i..i + j].to_string())
-        })
-        .unwrap_or_default();
-    check("upload-ref-found", !uref.is_empty(), &uref);
-    if !uref.is_empty() {
-        let upr = crate::tools::call(
-            "upload",
-            &serde_json::json!({"element": format!("@{uref}"), "paths": [up1s.clone(), up2s.clone()]}),
-            &b,
-        )
-        .await;
-        check("upload-ref", upr.get("isError").is_none(), &upr.to_string());
-        let flen2 = content_text(
-            &crate::tools::call(
-                "evaluate",
-                &serde_json::json!({"expression": "document.getElementById('file').files.length"}),
-                &b,
-            )
-            .await,
-        );
-        check("upload-ref-files", flen2.contains('2'), &flen2);
-    }
-
-    let f1 = crate::tools::call(
-        "upload",
-        &serde_json::json!({"element": "#toggle", "paths": [up1s]}),
-        &b,
-    )
-    .await;
-    let f1t = f1.to_string();
-    check(
-        "upload-notfile",
-        f1.get("isError").is_some() && f1t.contains("not a file input"),
-        &truncate(&f1t, 160),
-    );
-    let f2 = crate::tools::call(
-        "upload",
-        &serde_json::json!({"element": "#nope-missing", "paths": [up1s]}),
-        &b,
-    )
-    .await;
-    let f2t = f2.to_string();
-    check(
-        "upload-missing",
-        f2.get("isError").is_some() && f2t.contains("not found"),
-        &truncate(&f2t, 160),
-    );
-    let f3 = crate::tools::call(
-        "upload",
-        &serde_json::json!({"element": "#file", "paths": ["C:/no-such-gladius-file-xyz.txt"]}),
-        &b,
-    )
-    .await;
-    let f3t = f3.to_string();
-    check(
-        "upload-nofile",
-        f3.get("isError").is_some() && f3t.contains("file not found"),
-        &truncate(&f3t, 160),
-    );
-
     let loadflag = content_text(
         &crate::tools::call(
             "evaluate",
@@ -647,506 +542,13 @@ pub async fn run() -> i32 {
         &format!("elements={nel} overlaps={nov} zHint={has_z}"),
     );
 
-    let vdir = dir.path().join("visual");
-    std::env::set_var("GLADIUS_VISUAL_DIR", &vdir);
-    let vs = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "save", "name": "layout fixture"}),
-        &b,
-    )
-    .await;
-    let vs_sc = sc_of(&vs);
-    let vs_path = vs_sc
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    check(
-        "visual-save",
-        vs.get("isError").is_none()
-            && vs_sc.get("name").and_then(|v| v.as_str()) == Some("layout_fixture")
-            && std::path::Path::new(&vs_path).is_file(),
-        &truncate(&vs.to_string(), 200),
+    let curl = format!(
+        "file:///{}",
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/layout.html")
+            .to_string_lossy()
+            .replace('\\', "/")
     );
-    let vc1 = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture"}),
-        &b,
-    )
-    .await;
-    let vc1sc = sc_of(&vc1);
-    check(
-        "visual-identical-pass",
-        vc1sc.get("pass").and_then(|v| v.as_bool()) == Some(true)
-            && vc1sc.get("diffPixels").and_then(|v| v.as_i64()) == Some(0),
-        &truncate(&vc1.to_string(), 200),
-    );
-    let _ = crate::tools::call(
-        "evaluate",
-        &serde_json::json!({"expression": "document.getElementById('probe').style.left = '42px'; 'shifted'"}),
-        &b,
-    )
-    .await;
-    let vc2 = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture"}),
-        &b,
-    )
-    .await;
-    let vc2sc = sc_of(&vc2);
-    let dp = vc2sc
-        .get("diffPixels")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    let dp_path = vc2sc
-        .get("diffPath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    check(
-        "visual-2px-fail",
-        vc2sc.get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && dp > 0
-            && !dp_path.is_empty()
-            && std::path::Path::new(&dp_path).is_file(),
-        &format!("diffPixels={dp} diff={dp_path}"),
-    );
-    let vc3 = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture",
-                            "maskRects": [{"x": 0, "y": 0, "w": 4000, "h": 4000}]}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-mask-pass",
-        sc_of(&vc3).get("pass").and_then(|v| v.as_bool()) == Some(true),
-        &truncate(&vc3.to_string(), 160),
-    );
-    let vup = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture", "update": true}),
-        &b,
-    )
-    .await;
-    let vup_sc = sc_of(&vup);
-    let vup_ok = vup_sc.get("updated").and_then(|v| v.as_bool()) == Some(true)
-        && vup_sc.get("pass").and_then(|v| v.as_bool()) == Some(true);
-    let vup_same = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture"}),
-        &b,
-    )
-    .await;
-    let vup_same_ok = sc_of(&vup_same).get("pass").and_then(|v| v.as_bool()) == Some(true);
-    let _ = crate::tools::call(
-        "evaluate",
-        &serde_json::json!({"expression": "document.getElementById('probe').style.left = '40px'; 'restored'"}),
-        &b,
-    )
-    .await;
-    let vup_fail = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "layout_fixture"}),
-        &b,
-    )
-    .await;
-    let vup_fail_ok = sc_of(&vup_fail).get("pass").and_then(|v| v.as_bool()) == Some(false);
-    check(
-        "visual-update",
-        vup_ok && vup_same_ok && vup_fail_ok,
-        &format!("updated={vup_ok} rebaseline-matches={vup_same_ok} old-state-fails={vup_fail_ok}"),
-    );
-    let vl = crate::tools::call("visual", &serde_json::json!({"action": "list"}), &b).await;
-    check(
-        "visual-list",
-        sc_of(&vl).get("count").and_then(|v| v.as_i64()) == Some(1),
-        &truncate(&vl.to_string(), 160),
-    );
-    let vd = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "delete", "name": "layout_fixture"}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-delete",
-        vd.get("isError").is_none() && !std::path::Path::new(&vs_path).is_file(),
-        &truncate(&vd.to_string(), 160),
-    );
-
-    let canvas = std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/canvas.html"
-    ));
-    if !canvas.is_file() {
-        println!(
-            "SELFTEST setup: FAIL canvas fixture missing: {}",
-            canvas.display()
-        );
-        return 1;
-    }
-    let curl = format!("file:///{}", canvas.to_string_lossy().replace('\\', "/"));
-    let cnav = crate::tools::call("navigate", &serde_json::json!({"url": curl}), &b).await;
-    check(
-        "canvas-navigate",
-        cnav.get("isError").is_none(),
-        &truncate(&cnav.to_string(), 120),
-    );
-    let asave = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "save", "name": "aa_probe"}),
-        &b,
-    )
-    .await;
-    check(
-        "aa-baseline",
-        asave.get("isError").is_none(),
-        &truncate(&asave.to_string(), 160),
-    );
-
-    let _ = crate::tools::call(
-        "evaluate",
-        &serde_json::json!({"expression": "(() => { const g = document.getElementById('c').getContext('2d'); g.fillStyle = '#808080'; g.fillRect(99, 40, 1, 1); return 'aa'; })()"}),
-        &b,
-    )
-    .await;
-    let aa_on = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "aa_probe", "allowIgnoredAA": true}),
-        &b,
-    )
-    .await;
-    let aa_on_sc = sc_of(&aa_on);
-    let ignored = aa_on_sc
-        .get("ignoredPixels")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(-1);
-    check(
-        "aa-1px-edge-passes",
-        aa_on_sc.get("pass").and_then(|v| v.as_bool()) == Some(true)
-            && aa_on_sc.get("diffPixels").and_then(|v| v.as_i64()) == Some(0)
-            && ignored == 1,
-        &format!("diff={:?} ignored={ignored}", aa_on_sc.get("diffPixels")),
-    );
-    let aa_off = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "aa_probe", "includeAA": true}),
-        &b,
-    )
-    .await;
-    check(
-        "aa-1px-edge-fails-when-included",
-        sc_of(&aa_off).get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && sc_of(&aa_off).get("diffPixels").and_then(|v| v.as_i64()) == Some(1),
-        &truncate(&aa_off.to_string(), 160),
-    );
-
-    let aa_knob = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "aa_probe", "minDiffCluster": 0}),
-        &b,
-    )
-    .await;
-    check(
-        "aa-min-cluster-knob",
-        sc_of(&aa_knob).get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && sc_of(&aa_knob).get("diffPixels").and_then(|v| v.as_i64()) == Some(1),
-        &truncate(&aa_knob.to_string(), 160),
-    );
-
-    let _ = crate::tools::call("navigate", &serde_json::json!({"url": curl.clone()}), &b).await;
-    let _ = crate::tools::call(
-        "evaluate",
-        &serde_json::json!({"expression": "(() => { const g = document.getElementById('c').getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(30, 85, 1, 1); return 'one'; })()"}),
-        &b,
-    )
-    .await;
-    let one_px = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "aa_probe"}),
-        &b,
-    )
-    .await;
-    check(
-        "aa-flat-1px-fails",
-        sc_of(&one_px).get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && sc_of(&one_px).get("diffPixels").and_then(|v| v.as_i64()) == Some(1),
-        &truncate(&one_px.to_string(), 160),
-    );
-
-    let _ = crate::tools::call("navigate", &serde_json::json!({"url": curl.clone()}), &b).await;
-    let _ = crate::tools::call(
-        "evaluate",
-        &serde_json::json!({"expression": "(() => { const g = document.getElementById('c').getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(60, 85, 2, 2); return 'block'; })()"}),
-        &b,
-    )
-    .await;
-    let block = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "aa_probe"}),
-        &b,
-    )
-    .await;
-    check(
-        "aa-2x2-block-fails",
-        sc_of(&block).get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && sc_of(&block).get("diffPixels").and_then(|v| v.as_i64()) == Some(4),
-        &truncate(&block.to_string(), 160),
-    );
-
-    let _ = crate::tools::call("navigate", &serde_json::json!({"url": curl.clone()}), &b).await;
-    let esave = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "save", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    let esave_sc = sc_of(&esave);
-    let meta_path = vdir.join("env_probe.meta.json");
-    let meta_text = std::fs::read_to_string(&meta_path).unwrap_or_default();
-    let meta: serde_json::Value =
-        serde_json::from_str(&meta_text).unwrap_or(serde_json::Value::Null);
-    let meta_browser = meta.get("browser").and_then(|v| v.as_str()).unwrap_or("");
-    let meta_major = meta
-        .get("browserMajor")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    let meta_w = meta.pointer("/viewport/width").and_then(|v| v.as_i64());
-    let meta_h = meta.pointer("/viewport/height").and_then(|v| v.as_i64());
-    let meta_dsf = meta.get("deviceScaleFactor").and_then(|v| v.as_f64());
-    let meta_url = meta.get("url").and_then(|v| v.as_str()).unwrap_or("");
-    let meta_created = meta.get("createdAt").and_then(|v| v.as_str()).unwrap_or("");
-    check(
-        "visual-meta-sidecar",
-        meta_browser.contains("Chrome")
-            && meta_major > 0
-            && meta_w == Some(800)
-            && meta_h == Some(600)
-            && meta_dsf == Some(1.0)
-            && meta_url.contains("canvas.html")
-            && meta.get("checksum").and_then(|v| v.as_str())
-                == esave_sc.get("checksum").and_then(|v| v.as_str())
-            && meta_created.len() == 20
-            && meta_created.ends_with('Z'),
-        &format!(
-            "browser={meta_browser} major={meta_major} viewport={meta_w:?}x{meta_h:?} dsf={meta_dsf:?} createdAt={meta_created}"
-        ),
-    );
-    let ematch = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-env-match",
-        sc_of(&ematch)
-            .pointer("/environment/match")
-            .and_then(|v| v.as_bool())
-            == Some(true)
-            && sc_of(&ematch).get("warning").map(|w| w.is_null()) == Some(true)
-            && sc_of(&ematch).get("pass").and_then(|v| v.as_bool()) == Some(true),
-        &truncate(&ematch.to_string(), 200),
-    );
-
-    let mut edited = meta.clone();
-    edited["viewport"] = serde_json::json!({"width": 640, "height": 480});
-    let _ = std::fs::write(
-        &meta_path,
-        serde_json::to_string_pretty(&edited).unwrap_or_default(),
-    );
-    let enomatch = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    let enomatch_sc = sc_of(&enomatch);
-    let env_warning = enomatch_sc
-        .get("warning")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    check(
-        "visual-env-mismatch-warns",
-        enomatch_sc
-            .pointer("/environment/match")
-            .and_then(|v| v.as_bool())
-            == Some(false)
-            && env_warning.contains("baseline_environment_mismatch")
-            && enomatch_sc.get("pass").and_then(|v| v.as_bool()) == Some(true),
-        &truncate(&enomatch.to_string(), 220),
-    );
-    let erequired = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "requireEnvironmentMatch": true}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-require-env-fails",
-        sc_of(&erequired).get("pass").and_then(|v| v.as_bool()) == Some(false)
-            && sc_of(&erequired)
-                .pointer("/environment/match")
-                .and_then(|v| v.as_bool())
-                == Some(false),
-        &truncate(&erequired.to_string(), 200),
-    );
-    let eupdate = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "update": true}),
-        &b,
-    )
-    .await;
-    let meta_after: serde_json::Value = std::fs::read_to_string(&meta_path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(serde_json::Value::Null);
-    check(
-        "visual-update-rewrites-sidecar",
-        sc_of(&eupdate).get("updated").and_then(|v| v.as_bool()) == Some(true)
-            && meta_after
-                .pointer("/viewport/width")
-                .and_then(|v| v.as_i64())
-                == Some(800),
-        &truncate(&format!("{eupdate} meta={meta_after}"), 220),
-    );
-
-    let pages_before = page_targets(&b).await;
-    let bgcmp = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    let pages_after = page_targets(&b).await;
-    check(
-        "visual-scratch-background",
-        sc_of(&bgcmp)
-            .get("scratchBackground")
-            .and_then(|v| v.as_bool())
-            == Some(true)
-            && pages_before == pages_after
-            && pages_before > 0,
-        &format!(
-            "scratchBackground={:?} pages {pages_before}->{pages_after}",
-            sc_of(&bgcmp).get("scratchBackground")
-        ),
-    );
-
-    let meta_file = vdir.join("env_probe.meta.json");
-    let _ = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "update": true}),
-        &b,
-    )
-    .await;
-    std::fs::remove_file(&meta_file).expect("remove sidecar");
-
-    let unknown = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    let unknown_sc = sc_of(&unknown);
-    let unknown_warning = unknown_sc
-        .get("warning")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    check(
-        "visual-meta-missing-warns",
-        unknown.get("isError").is_none()
-            && unknown_sc
-                .pointer("/environment/known")
-                .and_then(|v| v.as_bool())
-                == Some(false)
-            && unknown_sc
-                .pointer("/environment/match")
-                .and_then(|v| v.as_bool())
-                == Some(false)
-            && unknown_warning.contains("baseline_environment_unknown")
-            && unknown_sc.get("pass").and_then(|v| v.as_bool()) == Some(true),
-        &truncate(&unknown.to_string(), 220),
-    );
-    let missing_req = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "requireEnvironmentMatch": true}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-meta-missing-fails-when-required",
-        missing_req.get("isError").is_some()
-            && sc_of(&missing_req).get("code").and_then(|v| v.as_str())
-                == Some("baseline_environment_unknown")
-            && sc_of(&missing_req).get("reason").and_then(|v| v.as_str()) == Some("missing"),
-        &truncate(&missing_req.to_string(), 220),
-    );
-
-    std::fs::write(&meta_file, "{ this is not json").expect("write malformed sidecar");
-    let malformed = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "requireEnvironmentMatch": true}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-meta-malformed-fails",
-        malformed.get("isError").is_some()
-            && sc_of(&malformed).get("code").and_then(|v| v.as_str())
-                == Some("baseline_environment_unknown")
-            && sc_of(&malformed).get("reason").and_then(|v| v.as_str()) == Some("malformed"),
-        &truncate(&malformed.to_string(), 220),
-    );
-
-    std::fs::remove_file(&meta_file).expect("remove malformed sidecar");
-    let as_dir = std::fs::create_dir(&meta_file).is_ok();
-    let unreadable = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "requireEnvironmentMatch": true}),
-        &b,
-    )
-    .await;
-    check(
-        "visual-meta-unreadable-fails",
-        as_dir
-            && unreadable.get("isError").is_some()
-            && sc_of(&unreadable).get("code").and_then(|v| v.as_str())
-                == Some("baseline_environment_unknown")
-            && sc_of(&unreadable).get("reason").and_then(|v| v.as_str()) == Some("unreadable"),
-        &truncate(&unreadable.to_string(), 220),
-    );
-    let _ = std::fs::remove_dir_all(&meta_file);
-    let _ = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe", "update": true}),
-        &b,
-    )
-    .await;
-
-    std::env::set_var("GLADIUS_TEST_SCRATCH_REJECT_BACKGROUND", "1");
-    let pages_before_reject = page_targets(&b).await;
-    let rejected = crate::tools::call(
-        "visual",
-        &serde_json::json!({"action": "compare", "name": "env_probe"}),
-        &b,
-    )
-    .await;
-    let pages_after_reject = page_targets(&b).await;
-    std::env::remove_var("GLADIUS_TEST_SCRATCH_REJECT_BACKGROUND");
-    check(
-        "scratch-background-unsupported",
-        rejected.get("isError").is_some()
-            && sc_of(&rejected).get("code").and_then(|v| v.as_str())
-                == Some("scratch_background_unsupported")
-            && pages_before_reject == pages_after_reject,
-        &format!(
-            "pages {pages_before_reject}->{pages_after_reject} {}",
-            truncate(&rejected.to_string(), 180)
-        ),
-    );
-
     let race = match McpChild::spawn(&[
         ("GLADIUS_TEST_ENTRY_MS", "300"),
         ("GLADIUS_TEST_ABORT_HOLD_MS", "1500"),
@@ -1161,10 +563,14 @@ pub async fn run() -> i32 {
                 )?;
                 srv.call("navigate", serde_json::json!({"url": curl.clone()}))?;
                 srv.call(
-                    "viewport",
-                    serde_json::json!({"width": 900, "height": 700, "deviceScaleFactor": 2}),
+                    "evaluate",
+                    serde_json::json!({"expression": "window.devicePixelRatio"}),
                 )?;
-                srv.send_tool(10, "screenshot", serde_json::json!({"deterministic": true}))?;
+                srv.send_tool(
+                    10,
+                    "screenshot",
+                    serde_json::json!({"deterministic": true, "width": 900, "height": 700}),
+                )?;
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 srv.notify(
                     "notifications/cancelled",
@@ -1190,7 +596,7 @@ pub async fn run() -> i32 {
                 srv.send_tool(
                     20,
                     "wait_for",
-                    serde_json::json!({"expression": "document.getElementById('__gladius_deterministic') === null && window.devicePixelRatio === 2", "ms": 1500}),
+                    serde_json::json!({"expression": "document.getElementById('__gladius_deterministic') === null && window.innerWidth === 800", "ms": 1500}),
                 )?;
                 let w = srv.wait_id(20)?;
                 if w.pointer("/result/isError").is_some() {
@@ -1262,46 +668,37 @@ pub async fn run() -> i32 {
         &b,
     )
     .await;
-    let fg = crate::tools::call("screenshot", &serde_json::json!({}), &b).await;
+    let fg = crate::tools::call("screenshot", &serde_json::json!({"inline": true}), &b).await;
     let fg_meta = sc_of(&fg);
     let fg_b64 = content_image(&fg);
-    let _ = crate::tools::call(
-        "tabs",
-        &serde_json::json!({"action": "new", "url": "about:blank"}),
-        &b,
-    )
-    .await;
+    let _ = b.tabs_new(Some("about:blank")).await;
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let bg_sid = background_session(&b, "selftest.html").await;
     let mut bg_same = false;
     let mut bg_detail = String::from("no background session");
     if let Some(sid) = &bg_sid {
-        let ticks = crate::tools::call(
-            "cdp",
-            &serde_json::json!({"method": "Runtime.evaluate",
-                "params": {"expression": "window.__gladiusTicks", "returnByValue": true},
-                "session": sid}),
-            &b,
-        )
-        .await;
-        let tick_n = sc_of(&ticks)
-            .pointer("/result/result/value")
+        let tick_n = b
+            .eval_in_session(sid, "window.__gladiusTicks")
+            .await
+            .ok()
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        let shot = crate::tools::call(
-            "cdp",
-            &serde_json::json!({"method": "Page.captureScreenshot",
-                "params": {"format": "png", "fromSurface": true},
-                "session": sid}),
-            &b,
-        )
-        .await;
+        let shot = b
+            .cdp_raw(
+                "Page.captureScreenshot",
+                serde_json::json!({"format": "png", "fromSurface": true}),
+                Some(sid.clone()),
+            )
+            .await;
         use base64::Engine as _;
-        let bg_b64 = sc_of(&shot)
-            .pointer("/result/data")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let bg_b64 = shot
+            .ok()
+            .and_then(|v| {
+                v.get("data")
+                    .and_then(|d| d.as_str())
+                    .map(|d| d.to_string())
+            })
+            .unwrap_or_default();
         let bg_bytes = base64::engine::general_purpose::STANDARD
             .decode(bg_b64.as_bytes())
             .unwrap_or_default();
@@ -1338,12 +735,7 @@ pub async fn run() -> i32 {
         check("background-renders", false, &bg_detail);
         check("background-identical-pixels", bg_same, &bg_detail);
     }
-    let _ = crate::tools::call(
-        "tabs",
-        &serde_json::json!({"action": "close", "index": 1}),
-        &b,
-    )
-    .await;
+    let _ = b.tabs_close(1).await;
 
     {
         let sp = dir.path().join("shadow-closed.html");

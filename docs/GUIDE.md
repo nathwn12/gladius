@@ -74,8 +74,9 @@ JSON-RPC 2.0 over stdio, newline-delimited, hand-rolled in `src/mcp.rs`. STDOUT
 carries only protocol frames; every log line goes to STDERR. Lifecycle:
 `initialize` -> `tools/list` -> `tools/call` -> `close` or EOF.
 
-Each `tools/call` result is `{ content: [...] }`; `screenshot` adds an `image`
-part (base64 PNG) and everything else is `text`. `initialize` reports
+Each `tools/call` result is `{ content: [...] }`; `screenshot` writes a file by
+default and returns its `path`, `bytes` and `checksum`. It adds a base64 `image`
+part only when `inline: true`. Everything else is `text`. `initialize` reports
 `serverInfo.backend` (`chromium` or `external-cdp`) and `serverInfo.caps`
 (`render` or `dom-only`), so a client can see which engine it is talking to.
 
@@ -114,9 +115,7 @@ unsupported error and a pointer to `GLADIUS_CDP_URL`.
 | `GLADIUS_EXPECTED_VERSION` | set by launcher | The version the launcher expects. A mismatch makes the server refuse to serve rather than run a mixed pair. Do not set it by hand. |
 | `GLADIUS_CDP_URL` | unset | Attach to an engine you already run instead of launching one. `ws://`/`wss://` connects directly; `http://`/`https://` resolves via `GET <base>/json/version`. That engine is yours: `close` detaches and never kills. |
 | `GLADIUS_HEADED` | unset | Truthy refuses the launch - there is no headed code path. Use `GLADIUS_CDP_URL` for a visible browser. |
-| `GLADIUS_BACKEND_CAPS` | `render` | `render` or `dom-only`. `dom-only` declares no rendering pipeline: `screenshot` and `visual` refuse with `capability_gated` / `dom_only` instead of returning a fake image. Any other value is an error. |
-| `GLADIUS_VISUAL_DIR` | `%LOCALAPPDATA%/gladius/visual` | Root for `visual` baselines and their `.meta.json` sidecars. Never the caller's cwd by default. |
-| `GLADIUS_VISUAL_CAP` | `500` | Cap on stored baselines, and separately on `.diff.png` by-products. A save at the cap is a typed refusal; diff images are the only by-products aged out automatically. |
+| `GLADIUS_BACKEND_CAPS` | `render` | `render` or `dom-only`. `dom-only` declares no rendering pipeline: `screenshot` refuses with `capability_gated` / `dom_only` instead of returning a fake image. Any other value is an error. |
 | `GLADIUS_TOOL_BUDGET_MS` | `90000` | Total budget for one `tools/call`, in milliseconds. A per-call `_budgetMs` argument (`2000`..`600000`) overrides it. |
 | `GLADIUS_STARTUP_TIMEOUT_SECS` | `30` | Deadline for the owned-engine readiness poll, in seconds. |
 
@@ -148,7 +147,7 @@ you hold (diagnostics only) - size and sha256 are checked either way.
 
 ## 3. Tools
 
-25 tools, all dumb primitives: no planner, no LLM, no judgement-retries in the
+14 tools, all dumb primitives: no planner, no LLM, no judgement-retries in the
 server. The selector grammar is deliberately tiny; anything fancier goes through
 `evaluate`. Every example below is the `arguments` object of a `tools/call`.
 
@@ -160,35 +159,11 @@ server. The selector grammar is deliberately tiny; anything fancier goes through
 - **Returns:** page `url` and `title` once the load event fires. A load that never settles is a typed `timeout` error.
 - **Example:** `{"url": "https://example.com"}`
 
-#### `history`
-
-- **Args:** `action: "back" | "forward" | "reload"`
-- **Returns:** live `url` and `title` after the load settles. Stepping past either end is a typed error, not a silent no-op.
-- **Example:** `{"action": "back"}`
-
-#### `tabs`
-
-- **Args:** `action: "list" | "new" | "select" | "close"`, `url?: string`, `index?: number`
-- **Returns:** the tab list, or the mutation result for `new`/`select`/`close`.
-- **Example:** `{"action": "new", "url": "https://example.com"}`
-
 #### `targets`
 
 - **Args:** `action?: "list" | "select"`, `target?: string`
 - **Returns:** every CDP target with its stable id, plus the active page's frame tree. `select` makes a page target current.
 - **Example:** `{"action": "list"}`
-
-#### `viewport`
-
-- **Args:** exactly one of: `reset: true`; `reset: false` + `width` + `height`; or `width` + `height` (plus optional `deviceScaleFactor?: number`, `mobile?: bool`)
-- **Returns:** applied metrics plus a live read-back of `window.innerWidth`/`innerHeight`/`devicePixelRatio`; `matched: false` when the engine ignored the override. `reset: true` clears it.
-- **Example:** `{"width": 1280, "height": 720, "deviceScaleFactor": 1}`
-
-#### `dialog`
-
-- **Args:** `action?: "get" | "policy"`, `accept?: bool`, `promptText?: string`
-- **Returns:** the last auto-handled dialog plus the live policy; `policy` sets the default handling.
-- **Example:** `{"action": "policy", "accept": true}`
 
 #### `close`
 
@@ -200,16 +175,18 @@ server. The selector grammar is deliberately tiny; anything fancier goes through
 
 #### `snapshot`
 
-- **Args:** `mode?: "ax" | "legacy" | "text"` (default `ax`), `frame?: string` (CDP frameId), `offset?: number` (line index, default `0`), `snapshotId: string` (REQUIRED when `offset > 0`: the id the `offset:0` reply returned)
-- **Returns:** the real Accessibility tree, one line per actionable node with a stable ref (`@e1`, `@e2`, ...), role/name/value, plus page text capped at 8000 chars per page. Hidden and `aria-hidden` subtrees are excluded; `legacy` keeps the old DOM heuristic, `text` is text-only. `frame` scopes it to that iframe.
+- **Args:** `mode?: "ax" | "text"` (default `ax`), `frame?: string` (CDP frameId), `offset?: number` (line index, default `0`), `snapshotId: string` (REQUIRED when `offset > 0`: the id the `offset:0` reply returned), `filter?: string`, `role?: string`
+- **Returns:** the real Accessibility tree, one line per actionable node with a stable ref (`@e1`, `@e2`, ...), role/name/value, plus page text capped at 8000 chars per page. Hidden and `aria-hidden` subtrees are excluded; `text` is text-only. `frame` scopes it to that iframe.
+- **Filtered presentation:** `filter` is a case-insensitive substring matched against role, name, tag, value and ref; `role` is an exact AX-role match (case-insensitive). Filtering narrows only the presented lines and `nodes`; the full ref table is stored unchanged, refs are never renumbered, and a ref shown by a filtered page acts exactly like any other ref. A filtered reply adds `filtered: true`, `totalNodes` (all nodes) and `filteredNodes` (matches); the default reply is unchanged. `offset` then indexes the filtered lines. Reuse the same `filter`/`role` on later pages (omitting them continues the cached presentation; supplying a different filter is a typed `snapshot_expired` error - re-snapshot from `offset: 0` to change it). `filter`/`role` with `mode: "text"` is a typed `invalid_args` error.
 - **Paging:** when the render exceeds 8000 chars the reply carries `snapshotId`, `totalLines` and `nextOffset`; call again with that `offset` and that `snapshotId` (same `mode`/`frame`) to read the next page. `snapshotId` is required for any `offset > 0` (paging slices one cached render and never re-renders). Pages are slices of one cached render, so refs stay valid across pages - a ref from page 2 acts exactly like a ref from page 1. `nextOffset` is `null` on the last page only; a render whose single line alone exceeds the 8000-char cap is a typed error (re-snapshot with `mode:"text"`) instead of a `nextOffset:null` dead end.
-- **Refs:** refs are backend node ids, not page attributes. No `data-gladius-ref` is written into your page, and a ref inside an open shadow root is actionable by `click`/`type`/`hover`/`select`/`upload`. `layout`/`assert_layout` measure the same element a ref names, and a ref whose node was removed is a typed `stale_ref` on every one of them.
+- **Refs:** refs are backend node ids, not page attributes. No `data-gladius-ref` is written into your page, and a ref inside an open shadow root is actionable by `click` and `type`. `layout`/`assert_layout` measure the same element a ref names, and a ref whose node was removed is a typed `stale_ref` on every one of them. Refs minted by a `frame` snapshot are view-only: every ref consumer (`click`, `type`, `wait_for`, `layout`/`assert_layout`, screenshot `element`) denies them with typed `invalid_args`/`bad_value` (frame= selector actions stay available where supported), because their geometry is frame-local and would act on wrong main-page coordinates.
+- **Masking:** sensitive attributes are checked via CDP for every `input`/`textarea`/`select` regardless of AX role (role spoofing cannot unmask); masked values are shown as bullets.
 - **Example:** `{}` then `{"offset": 120, "snapshotId": "s7"}`
 
 #### `evaluate`
 
 - **Args:** `expression: string`, `target?: string` (CDP targetId), `frame?: string` (CDP frameId)
-- **Returns:** the JSON-serialised result. `undefined` is a tool error, which stays distinct from an explicit `null`.
+- **Returns:** the JSON-serialised result. `undefined` is a tool error, which stays distinct from an explicit `null`. `evaluate` gives script-level effects only, with untrusted events (`isTrusted:false`): hover/select handlers, `history` and page storage work that way. It is not a trusted-keyboard, viewport-sizing (`resizeTo` is a no-op in headless-shell) or native-dialog replacement (a page `alert`/`confirm` override covers page calls only). There is no raw CDP tool.
 - **Example:** `{"expression": "document.title"}`
 
 #### `console`
@@ -234,91 +211,48 @@ server. The selector grammar is deliberately tiny; anything fancier goes through
 
 #### `click`
 
-- **Args:** `element: string` (CSS or AX ref `@eN`), `frame?: string`, `hoverFirst?: bool` (default `false`)
-- **Returns:** `{ "ok": true }` after a trusted `mousePressed` + `mouseReleased` pair at the exact float box centre (`isTrusted: true` events, after scroll and hit-test). `hoverFirst: true` adds one `mouseMoved`. An occluded target is a typed `not_actionable`, never a click into the overlay.
+- **Args:** `element: string` (CSS or AX ref `@eN`), `frame?: string`, `hoverFirst?: bool` (default `false`), `confirm?: bool` (default `false`)
+- **Returns:** `{ "ok": true }` after a trusted `mousePressed` + `mouseReleased` pair at the exact float box centre (`isTrusted: true` events, after scroll and hit-test). `hoverFirst: true` adds one `mouseMoved`. An occluded target is a typed `not_actionable`, never a click into the overlay. `confirm: true` adds a compact `confirm: {url, title, readyState}` read once after the click settles (omitted if unreadable; the action never fails because the read did) - it never re-snapshots, so refs are untouched.
 - **Example:** `{"element": "@e3"}`
 
 #### `type`
 
-- **Args:** `element: string`, `text: string`, `submit?: bool`, `frame?: string`
-- **Returns:** `{ "ok": true, "valueLength": N }` after focus, select-all and a trusted `Input.insertText`; the seed is replaced, not appended. `valueLength` is the field's real length after the insert (never its value); when it differs from the typed text's UTF-16 length the reply adds a `note` (a `maxlength`, `pattern`, or an input handler transformed it) - the call still succeeds. File/date-like and non-editable targets are a typed `not_editable`.
+- **Args:** `element: string`, `text: string`, `submit?: bool`, `frame?: string`, `confirm?: bool` (default `false`)
+- **Returns:** `{ "ok": true, "valueLength": N }` after focus, select-all and a trusted `Input.insertText`; the seed is replaced, not appended. `confirm: true` additionally carries `confirm: {url, title, readyState, valueLength}` from the already-observed post-type state (omitted if unreadable; no re-snapshot). `valueLength` is the field's real length after the insert (never its value); when it differs from the typed text's UTF-16 length the reply adds a `note` (a `maxlength`, `pattern`, or an input handler transformed it) - the call still succeeds. File/date-like and non-editable targets are a typed `not_editable`.
 - **Example:** `{"element": "#q", "text": "gladius", "submit": true}`
-
-#### `hover`
-
-- **Args:** `element: string`, `frame?: string`
-- **Returns:** `{ "ok": true }` after one trusted `mouseMoved` plus a per-level owner hit-test when frame-scoped.
-- **Example:** `{"element": "#menu"}`
-
-#### `select`
-
-- **Args:** `element: string`, `value?: string`, `text?: string`, `frame?: string`
-- **Returns:** `{ "ok": true }` after choosing a `<select>` option by value (preferred) or visible text. No match is a typed `option_not_found`.
-- **Example:** `{"element": "#sort", "value": "price"}`
-
-#### `key`
-
-- **Args:** `key: string` (`Enter`, `Tab`, `Escape`, ..., or a `Ctrl+A`-style combo)
-- **Returns:** `{ "ok": true }` after the press on the focused element. Combos hold a modifier mask (Alt=1/Ctrl=2/Meta=4/Shift=8) and dispatch `rawKeyDown` with no text when Ctrl/Meta/Alt is held.
-- **Example:** `{"key": "Ctrl+A"}`
-
-#### `upload`
-
-- **Args:** `element: string`, `paths: string[]` (at least one), `frame?: string`
-- **Returns:** `{ "ok": true }` after setting files on an `<input type=file>`. A frame-scoped upload resolves the node in the frame realm, never the main document. A missing path is a typed `file_not_found`.
-- **Example:** `{"element": "#avatar", "paths": ["C:\\\\tmp\\\\a.png"]}`
 
 ### Wait and prove layout
 
 #### `wait_for`
 
-- **Args:** at least one of `selector?: string`, `text?: string`, `ms?: number`, `networkIdle?: bool`, `idleMs?: number`, `expression?: string`
-- **Returns:** `{ "ok": true }` when the condition holds. On expiry the call is a typed `timeout` error (`structuredContent.code = "timeout"`), never a silent `ok:true` (maximum 15 s). `expression` polls a JS predicate with backoff.
+- **Args:** at least one of `selector?: string`, `text?: string`, `ms?: number`, `networkIdle?: bool`, `idleMs?: number`, `expression?: string`, plus the targeted form `ref?: string` (`@eN`) with `condition?: "visible" | "hidden" | "gone" | "enabled" | "disabled"` (default `visible` when `ref` is given; `condition` also applies to `selector`)
+- **Returns:** `{ "ok": true }` when the condition holds. On expiry the call is a typed `timeout` error (`structuredContent.code = "timeout"`), never a silent `ok:true` (maximum 15 s). `expression` polls a JS predicate with backoff. Targeted waits poll one element's measured state (exists/visible/disabled) and reply `{ok:true, condition, target}`. Stale handling is explicit: an unknown or navigated-away ref is a typed `stale_ref` immediately (it never counts as `gone`); an issued ref whose node is removed satisfies `gone`/`hidden` and is a typed `stale_ref` for `visible`/`enabled`/`disabled`. `condition` with `text`/`expression`, or `ref` with `selector`/`text`/`expression`, is a typed `invalid_args` error. `ms: 0` with a targeted condition performs one immediate check instead of the plain delay's no-op success.
 - **Example:** `{"selector": "#results", "ms": 5000}`
 
 #### `assert_layout`
 
 - **Args:** `ref?: string | string[]` or `selector?: string | string[]` (exactly one of them), `checks?: object`, `screenshotOnFail?: bool`, `screenshotPath?: string`, `deterministic?: bool` (default `false`)
 - **Returns:** geometry proved without pixels: `{ pass, checks: [{ target, check, pass, expected, actual, delta }], targets: [...] }`. Checks are `exists`, `visible`, `stableFrames`, `box {x,y,w,h,tolerance}`, `hitTarget`, `computed`, `noOverflow`, `inViewport`. `screenshotOnFail` adds one deterministic capture's path, bytes and checksum. `deterministic: true` measures under the same freeze a deterministic capture uses and echoes `freezeApplied: true` - the only way to compare geometry with that capture, because **a deterministic capture measures the animation-off state**: `animation: none` resets a mid-flight transform to its untransformed base box. `animation-play-state: paused` is deliberately not the default, because a paused animation keeps a wall-clock-dependent frame.
+- **Selector cap (500):** selector matching over 500 returns a typed `invalid_args`/`bad_value`; there is no partial assert_layout pass/fail.
 - **Example:** `{"selector": "#hero", "checks": {"visible": true, "inViewport": true}}`
 
 #### `layout`
 
 - **Args:** `ref?` or `selector?`, `includeOverlaps?: bool` (default `true`)
-- **Returns:** every match's viewport `rect`, page-coordinate `box`, content quad count, scroll size, computed `display`/`visibility`/`opacity`, a z-order hint (`paintIndex`, `zIndex`, `position`, `stackingContext`), and every overlapping pair with its intersection rect and area.
+- **Returns:** every match's viewport `rect`, calibrated `box` (viewport CSS px; `documentBox` is document coords derived from the per-session calibrated `DOM.getBoxModel` mode – viewport vs document – decided at bind time against `DOM.getContentQuads` and scroll), content quad count, scroll size, computed `display`/`visibility`/`opacity`, a z-order hint (`paintIndex`, `zIndex`, `position`, `stackingContext`), and every overlapping pair with its intersection rect and area.
+- **Selector cap (500):** selector matching over 500 returns a typed `invalid_args`/`bad_value`.
+- **Overlap deadline:** overlap computation is chunked and yields; if it exceeds the call budget (GLADIUS_TOOL_BUDGET_MS, default 90s) it aborts with typed `timeout`/`budget_exceeded` instead of returning partial pairs.
 - **Example:** `{"selector": ".card", "includeOverlaps": true}`
 
 ### Pixels
 
 #### `screenshot`
 
-- **Args:** `fullPage?: bool`, `path?: string` (absolute only), `deterministic?: bool` (default `false`), `width?: number`, `height?: number` (only with `deterministic`)
-- **Returns:** an `image` content part with base64 PNG, plus `size` (the PNG's real pixel width/height, parsed from its IHDR chunk - on `fullPage` this is taller than `viewport` by construction), `viewport`, `deviceScaleFactor`, `url`, `bytes` and a FNV-1a `checksum`. `deterministic: true` pins the capture so two captures of the same page in the same engine produce the same PNG bytes; the scope of the freeze is the main document, same-process frames, open shadow roots, CSS animation, WAAPI, SMIL and media (see `freeze`). Canvas, WebGL, video *frames* and cross-process iframes are **sampled**, not frozen. It fixes metrics, applies the freeze walk, waits for fonts (by `FontFace` status), images and animation frames, and restores everything afterwards. Byte-identity assumes gladius's own PNG encoder: an attached engine may encode differently. Note that no scrolling is performed: below-the-fold `loading="lazy"` content is captured unloaded. A deterministic reply also carries `settled` (did every settle wait finish in budget?), `settleTimeouts` (the closed set `fonts`/`images`/`raf`/`settleCap` that lost), `fontsPending` (how many `FontFace`s were still `loading` when the shot was taken), `freezeMode` (`animation-none`) and `freeze` (what the walk reached); a capture that gave up still returns its PNG, only the claim changes. Fonts are waited by status - `document.fonts.status` plus every face `loaded` or `error` - so a `font-display:swap` page that swaps late is reported, not repaired. Refuses with `capability_gated` under `dom-only`.
-- **Example:** `{"deterministic": true, "fullPage": true}`
-
-#### `visual`
-
-- **Args:** `action: "save" | "compare" | "list" | "delete"`, `name?: string`, `fullPage?: bool`, `threshold?: number` (per-channel, default `0.1`), `maxDiffPixels?: number`, `maxDiffRatio?: number`, `maskRects?: {x,y,w,h}[]`, `update?: bool`, `antialias?: bool` (default `true`), `includeAA?: bool` (default `false`), `allowIgnoredAA?: bool` (default `false`), `minDiffCluster?: number` (default `2`), `requireEnvironmentMatch?: bool`
-- **Returns:** `save` writes `<name>.png` plus a `<name>.meta.json` sidecar (browser, browserMajor, viewport, deviceScaleFactor, url, checksum, createdAt, settled, settleTimeouts). The store lives under `GLADIUS_VISUAL_DIR` (`%LOCALAPPDATA%/gladius/visual` by default, never the caller's cwd) and is capped at 500 baselines and 500 `.diff.png` by-products (`GLADIUS_VISUAL_CAP` overrides both): a save that would grow past the cap is a typed `invalid_args`/`bad_value` naming `visual delete` and `GLADIUS_VISUAL_CAP`, never a silent eviction, while overwriting a stored baseline is always allowed; `.diff.png` files are the only by-products aged out automatically, oldest first, and `list` reports `dir`, `count`, `cap` and `diffCount`. `compare` returns two separate verdicts and the numbers behind them: `pixelsIdentical` (checksum equality - a fact about the bytes, never a judgement) and `passWithinTolerance` (the whole predicate: size, `diffPixels`/`maxDiffPixels`, `ratio`/`maxDiffRatio`, `ignoredPixels` while `allowIgnoredAA` is off, and `environment.match` under `requireEnvironmentMatch`). `pass` is an alias of `passWithinTolerance`, always equal to it and kept for 0.7.x clients: it means "the diff is within the requested tolerance", never "the images are the same". Alongside: `diffPixels, totalPixels, ratio, bbox, maxChannelDelta, ignoredPixels, ignoredClusters, maskedPixels, maskCoverageRatio, maskRectsApplied, baselinePath, diffPath, scratchBackground, settled, settleTimeouts, environment { match, baseline, current }`. A baseline whose sidecar says `settled:false` adds a `baseline_unsettled` warning - and is a typed `baseline_environment_unsettled` failure under `requireEnvironmentMatch: true`, because a strict gate must not pass on an unsettled baseline; a 0.7.x sidecar with no settle state is reported as `baseline_settle_unknown`, never assumed settled. A browser-major, viewport, deviceScaleFactor, full browser version, platform, user agent, colour scheme, forced-colours state, contrast preference, reduced-motion preference, installed-font fingerprint or scrollbar width mismatch is a `baseline_environment_mismatch` warning unless `requireEnvironmentMatch: true`; every axis is read live from the page and the engine, `environment.unknownAxes` lists the ones a 0.7.x sidecar does not record (reported as `baseline_environment_unknown_axes`, never as a silent match). A mask is metered: `maskRectsApplied` echoes the rects actually used (clipped to the image and rounded to whole pixels), `maskedPixels` counts the pixels they cover (union, not sum) and `maskCoverageRatio` is that count over `totalPixels`; a rect that clips away to nothing is dropped and named as `mask_rect_dropped`, and coverage over 10 % appends a `mask_coverage` warning, because a regression inside a mask is invisible. Anti-aliasing is subtracted mechanically: a candidate is suppressed only when its 3x3 luminance neighbourhood has at least 32 levels of contrast in **both** images. Since 0.8.0 that subtraction does **not** pass by default: whenever `ignoredPixels > 0` the reply carries a `warning` naming the subtraction and `passWithinTolerance` is false unless you pass `allowIgnoredAA: true`, which is the explicit opt-in (so a 1-2 px edge change cannot pass silently).
-- **Example:** `{"action": "compare", "name": "home", "maxDiffRatio": 0.001}`
-
-### State
-
-#### `storage`
-
-- **Args:** `action?: "get" | "set" | "clear" | "save" | "load"`, `scope?: "cookies" | "localStorage" | "sessionStorage" | "all"`, `cookies?: object[]`, `items?: object`, `path?: string`, `allSites?: bool`, `redact?: bool`, `overwrite?: bool`, `force?: bool`, `confirm?: bool`
-- **Returns:** cookies and Web Storage in one call, plus versioned file save/load (`{gladiusStorage: 1, ...}`). Replies carry counts, bytes and origin - never values - unless you ask for them; `redact: true` masks values as `••••`. Cookie writes are read-back-verified (`cookie_rejected` otherwise), and `load` enforces an origin match unless `force: true` (`origin_mismatch`).
-- **Example:** `{"action": "get", "scope": "all"}`
-
-### Escape hatch
-
-#### `cdp`
-
-- **Args:** `method: string`, `params?: object`, `session?: string`
-- **Returns:** the raw CDP `result`. CDP errors are tool errors, never swallowed.
-- **Example:** `{"method": "Page.getLayoutMetrics"}`
-
----
+- **Args:** `fullPage?: bool`, `path?: string` (absolute only), `inline?: bool` (default `false`), `fmt?: "png" | "jpeg"`, `quality?: number` (0-100, jpeg only - ignored for png), `max_px?: number` (caps the longest edge in pixels, not the total pixel count), `scale?: number`, `deterministic?: bool` (default `false`), `width?: number`, `height?: number` (only with `deterministic`), `element?: string` (CSS selector or AX ref `@eN`, main frame only), `clip?: {x, y, width, height}` (page coordinates, CSS px)
+- **Returns:** the written file `path`, `bytes` and a FNV-1a `checksum` (image data only when `inline: true`), plus `size` (the PNG's real pixel width/height, parsed from its IHDR chunk - on `fullPage` this is taller than `viewport` by construction), `viewport`, `deviceScaleFactor`, `url`, `bytes` and a FNV-1a `checksum`. `deterministic: true` pins the capture so two captures of the same page in the same engine produce the same PNG bytes; the scope of the freeze is the main document, same-process frames, open shadow roots, CSS animation, WAAPI, SMIL and media (see `freeze`). Canvas, WebGL, video *frames* and cross-process iframes are **sampled**, not frozen. It fixes metrics, applies the freeze walk, waits for fonts (by `FontFace` status), images and animation frames, and restores everything afterwards. Byte-identity assumes gladius's own PNG encoder: an attached engine may encode differently. Note that no scrolling is performed: below-the-fold `loading="lazy"` content is captured unloaded. A deterministic reply also carries `settled` (did every settle wait finish in budget?), `settleTimeouts` (the closed set `fonts`/`images`/`raf`/`settleCap` that lost), `fontsPending` (how many `FontFace`s were still `loading` when the shot was taken), `freezeMode`/`freeze` are present only when the freeze walk succeeded (omitted when it failed - the PNG is still returned, only the claim changes). Fonts are waited by status - `document.fonts.status` plus every face `loaded` or `error` - so a `font-display:swap` page that swaps late is reported, not repaired. Refuses with `capability_gated` under `dom-only`.
+- **Document pinning:** plain (non-deterministic) captures also pin the document token; if the document changes mid-capture the call aborts with typed `target_changed`/`raced` and never returns foreign-document pixels.
+- **Element/region captures:** `element` (selector or `@eN` ref) and `clip` (an explicit page-coordinate region) capture one bounded region through the CDP `clip` (with `captureBeyondViewport`), and the reply echoes `clip: {x, y, width, height, scale}`. Element geometry is measured at capture time - under the deterministic freeze and viewport when `deterministic: true` - so the clip always matches the pixels. Strict exclusions: `element` + `clip`, or either with `fullPage: true`, is a typed `invalid_args` error; unknown `clip` keys are rejected, not ignored. Bounds: clip width/height must be in (0, 16384], x/y must be finite and >= 0, and the scaled pixel size is capped (16384 px per side, 64M px total). The same 16384px-per-side / 64M-pixel bound is enforced before capture for every capture kind - scaled and full-page captures and deterministic `width`/`height` included - so use `max_px` to shrink a tall full-page capture into bounds. The CDP WebSocket transport uses an explicit `max_message_size`/`max_frame_size` of 342,381,968 bytes (341,333,392-char `MAX_CAPTURE_B64_LEN` base64 payload + 1,048,576 bytes JSON/protocol headroom); this is the inbound message/frame memory bound so declared capture responses do not fail at transport. A missing element is a typed `invalid_target`; a zero-size (hidden, empty, or outside the page) element is a typed `not_actionable`/`hidden`; a clip origin outside the page bounds is a typed `invalid_args`; a removed ref is a typed `stale_ref`. `max_px`/`scale` apply within the clip. `quality` is jpeg-only and ignored for png. The path-only default file behaviour is unchanged.
+- **Example:** `{"deterministic": true, "fullPage": true}` or `{"element": "#hero"}` or `{"clip": {"x": 0, "y": 0, "width": 400, "height": 300}}`
 
 ## 4. Troubleshooting
 
@@ -331,19 +265,16 @@ server. The selector grammar is deliberately tiny; anything fancier goes through
 | First tool call takes seconds | The browser is provisioning or spawning. | Expected once. `--doctor` shows the resolved paths without downloading. |
 | `stale_ref` | The `@eN` ref came from an older `snapshot`, the node was removed, or the page navigated. | Re-run `snapshot` and use the new ref. Shadow-DOM refs are supported. |
 | `not_actionable` | The target is covered by another element or never became clickable. | Close the overlay, scroll it into view, or assert with `assert_layout` first. |
-| `shadow_closed` / `unreachable` | The element lives inside a **closed** shadow root: it exists, but no selector can see into a closed root, so `document.querySelector` cannot match it and `layout` cannot measure it. | Take the `@eN` ref from `snapshot` and use that: the accessibility tree does cross a closed root, and the ref resolves through a backend node id, so `click`/`type`/`hover`/`select`/`assert_layout` all work with it. |
-| `not_editable` | `type` hit a file/date-like or non-editable node. | Use `upload` for file inputs; use `evaluate` for exotic editors. |
-| `capability_gated` / `dom_only` on `screenshot` or `visual` | `GLADIUS_BACKEND_CAPS=dom-only` is set. | Unset it to get the `render` pipeline back. |
-| `scratch_background_unsupported` | The attached engine refuses a background target, so `visual compare` will not open a foreground tab. | Compare against the owned browser instead of your attached engine. |
+| `shadow_closed` / `unreachable` | The element lives inside a **closed** shadow root: it exists, but no selector can see into a closed root, so `document.querySelector` cannot match it and `layout` cannot measure it. | Take the `@eN` ref from `snapshot` and use that: the accessibility tree does cross a closed root, and the ref resolves through a backend node id, so `click`/`type`/`assert_layout` all work with it. |
+| `not_editable` | `type` hit a file/date-like or non-editable node. | Choose an editable text target. There is no `upload` tool for file inputs. Use `evaluate` script-level only for exotic editors. |
+| `capability_gated` / `dom_only` on `screenshot` | `GLADIUS_BACKEND_CAPS=dom-only` is set. | Unset it to get the `render` pipeline back. |
 | `headed mode is not supported` | `--headed` or `GLADIUS_HEADED` was set. | Start your own browser and attach with `GLADIUS_CDP_URL`; gladius never owns a visible window. |
 | `timeout` from `navigate` or `wait_for` | The load or the predicate never settled (15 s cap on `wait_for`). | Poll with `wait_for`, or read `network` and `console` to see what stalled. |
 | `timeout` / `budget_exceeded` | The call ran past its total budget (90 s by default) - a wedged renderer or a page that never settles. The call is stopped and the execution lock is released, so the next call runs. | Raise `_budgetMs` (2000..600000) for a call that legitimately needs longer, or read `network`/`console` to see what stalled. |
 | `cancelled` / `client_cancelled` | You sent `notifications/cancelled` for that call, so it stopped. The answer arrives immediately; the page's overrides are restored behind it. | Nothing is retried. Re-issue the call if you still want it. |
-| `engine_dead` | The engine connection died: `respawn_failed` means the owned browser did not come back from its single automatic relaunch; `transport` means the socket closed (an engine you attached with `GLADIUS_CDP_URL` is never gladius's to restart). | Call `close` and retry - the next call launches a fresh engine. For an attached engine, start yours again first. |
+| `engine_dead` | The engine connection died: `respawn_failed` means the owned browser did not come back from its single automatic relaunch; `transport` means the socket closed (an engine you attached with `GLADIUS_CDP_URL` is never gladius's to restart). A CDP send timeout marks the connection dead (shared.dead), so subsequent calls surface typed `engine_dead`/recover rather than retrying blindly. | Call `close` and retry - the next call launches a fresh engine. For an attached engine, start yours again first. |
 | `js_error` | The page's own JavaScript failed the call: `thrown` means the expression threw (the prose carries the exception), `undefined_result` means it evaluated to `undefined` where a value was required. | Fix the expression - this is your page's code, not the engine's. An explicit `null` is a value and is not an error. |
 | Engine readiness never arrives | Spawn worked but `/json/version` stayed silent past the 30 s deadline. | Raise `GLADIUS_STARTUP_TIMEOUT_SECS` on a slow machine; otherwise check `GLADIUS_CHROMIUM` points at a real `chrome-headless-shell` binary, not full Chrome. |
-| `cookie_rejected` | The engine refused the cookie write, caught by read-back verification. | Check the domain, `SameSite` and `Secure` attributes for the scheme you are on. |
-| `origin_mismatch` on `storage` `load` | The saved file came from a different origin. | Navigate to the origin it was saved from, or pass `force: true` deliberately. |
 | `--help` exits 2 | An unknown flag was passed. | Only `--doctor`, `--print-manifest`, `--version`, `--help` and `-h` exist. |
 
 Server logs go to STDERR. If a client shows nothing, check its MCP server log
@@ -360,8 +291,7 @@ rather than the chat - STDOUT belongs to the protocol.
   visible path is an explicit attach to an engine you own.
 - **No OS input, ever.** Everything rides CDP: no cursor, no keyboard injection,
   no focus stealing, no window to raise. This is a guarantee, not a setting.
-- **No attribute-based refs on the AX path.** Refs are backend node ids; only the
-  explicit `mode:"legacy"` heuristic still stamps `data-gladius-ref` into the page.
+- **No attribute-based refs.** Refs are backend node ids; no snapshot mode stamps `data-gladius-ref` into the page.
 - **A closed shadow root is reachable by ref, never by selector.** The
   accessibility tree crosses a closed root, so a `snapshot` `@eN` ref resolves
   there and every action tool works with it; no selector does, so a selector

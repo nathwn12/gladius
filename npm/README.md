@@ -1,10 +1,10 @@
 <h1 align="center">gladius-mcp</h1>
-<p align="center"><strong>A stdio MCP server that drives a pinned headless browser over CDP with typed tools.</strong></p>
+<p align="center"><strong>Gladius Flash: an ultra-light headless-browser MCP server over CDP with 14 typed tools, pinned Chromium, and dual-era MCP (2026-07-28 + legacy initialize).</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/gladius-mcp"><img src="https://img.shields.io/npm/v/gladius-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-25-brightgreen" alt="25 tools" />
+  <img src="https://img.shields.io/badge/tools-14-brightgreen" alt="14 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence" />
 </p>
 
@@ -51,11 +51,11 @@ npx resolves the published latest by default. Pin an exact version only after ch
 
 ## Tools
 
-Twenty-five tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.rs`: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
+Fourteen tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.rs`: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
 
 ## Compatibility
 
-Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, and `close` detaches only its own session. Headless only — gladius never opens a visible window.
+Dual-era MCP: MCP 2026-07-28 via stateless server/discover plus legacy initialize at 2025-11-25 and 2025-06-18. Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, and `close` detaches only its own session. Headless only — gladius never opens a visible window.
 
 Runtime: Windows 10/11 x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). The launcher needs Node.js >= 22.14.0 and an MCP client that speaks stdio. Fetching the browser on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary to skip that fetch.
 

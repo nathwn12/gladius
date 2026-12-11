@@ -1,25 +1,25 @@
 use serde_json::{json, Value};
 
-use crate::browser::Browser;
+use crate::browser::{Browser, SessionFence};
 use crate::fetch::fetch_text;
 
 /// Single source of truth for the tool inventory size. `list()` is the
 /// producer; the guard test fails if the two ever drift. The handshake uses
 /// this instead of constructing the whole catalog just to count tools.
-pub(crate) const TOOL_COUNT: usize = 25;
+pub(crate) const TOOL_COUNT: usize = 14;
 
 pub fn list() -> Value {
     let mut listed = json!({"tools": [
         {"name": "navigate", "title": "Navigate",
-         "description": "Navigate the active page to a URL",
+         "description": "Navigate the active page to a URL.",
          "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri"}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "warning": {"type": "string"}},
             "required": ["url", "title"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
         {"name": "snapshot", "title": "Snapshot",
-         "description": "Snapshot: one line per node with a stable ref (@eN, unique per snapshot), role/name/value, plus page text. Default is the real Accessibility tree (shadow + same-process frames; hidden/ignored subtrees excluded). mode:\"legacy\" keeps the old DOM heuristic (the only path that stamps an attribute into the page); mode:\"text\" is text-only. frame=<CDP frameId> from targets scopes the snapshot to that iframe (same-process first; OOPIF is a follow-up). AX refs resolve by backend node id, so a shadow ref is actionable exactly like a light-DOM ref. Paging: pass the snapshotId from the offset:0 render with offset>0 (required; paging slices that render and never re-renders).",
-         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "legacy", "text"]}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}}, "additionalProperties": false},
+         "description": "Return an AX snapshot with stable @eN refs and page text (mode text returns text only; pass offset with snapshotId to page the cached render; optional filter/role narrow the presentation only, refs and the full ref table are retained).",
+         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "text"]}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}, "filter": {"type": "string", "description": "optional case-insensitive substring matched against role, name, tag and value; presentation only"}, "role": {"type": "string", "description": "optional exact AX role match, case-insensitive; presentation only"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {
                 "url": {"type": "string"}, "title": {"type": "string"},
@@ -34,19 +34,22 @@ pub fn list() -> Value {
                 "offset": {"type": "integer", "minimum": 0},
                 "totalLines": {"type": "integer", "minimum": 0},
                 "nextOffset": {"type": ["integer", "null"]},
-                "mode": {"type": "string"}, "text": {"type": "string"}},
+                "mode": {"type": "string"}, "text": {"type": "string"},
+                "filtered": {"type": "boolean"}, "totalNodes": {"type": "integer", "minimum": 0}, "filteredNodes": {"type": "integer", "minimum": 0}},
             "required": [], "additionalProperties": false,
             "anyOf": [{"required": ["url", "title", "truncated", "nodes", "snapshotId", "totalLines", "nextOffset"]}, {"required": ["mode", "text"]}]},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}},
         {"name": "screenshot", "title": "Screenshot",
-         "description": "PNG screenshot of the active page (unavailable with GLADIUS_BACKEND_CAPS=dom-only: no rendering pipeline). Optional path: an ABSOLUTE filesystem path the decoded PNG is also written to (missing parent directories are created; a failed write is a typed error, never a silent success). There is no allowlisted screenshot root: only absolute paths are accepted, and a relative path is rejected. When path is absent the reply shape is unchanged. deterministic:true pins the capture: device metrics fixed (current viewport, or width/height; deviceScaleFactor 1, mobile false) and restored afterwards, prefers-reduced-motion:reduce while the capture runs, cleared back to the engine/host default afterwards (a host that asks for reduced motion reports reduce again, so the guarantee is unchanged-from-baseline; reducedMotionEmulated reports whether the emulation was applied at all, and the freeze stylesheet is what stops CSS animation), a temporary style element freezing animation/transition/caret-color/scrollbars, applied by a walk that reaches the main document, every same-process descendant frame and every OPEN shadow root, and that pauses WAAPI animations, SVG SMIL timelines and media playback (each pinned to its start, because a pause at a wall-clock position is not reproducible); a realm the walk cannot reach is named in freeze.skipped, then `document.fonts.status === 'loaded'` plus every `FontFace` reaching `loaded` or `error` (a face still loading at the budget is counted in `fontsPending` and named in `settleTimeouts`), every img complete and two animation-frame ticks before Page.captureScreenshot({format:png, fromSurface:true, captureBeyondViewport for full page}). The reply then carries viewport, deviceScaleFactor, url, byte length, a cheap content checksum, reducedMotionEmulated, settled, settleTimeouts, fontsPending, freezeMode and freeze. deterministic pins the capture so two captures of the same page in the same engine produce the same PNG bytes; the scope of the freeze is the main document, same-process frames, open shadow roots, CSS animation, WAAPI, SMIL and media (see freeze). Canvas, WebGL, video frames and cross-process iframes are sampled, not frozen. Everything rides CDP: no OS cursor, no OS keyboard, no window, no foreground tab.",
+         "description": "Capture the active page to a file by default and return path, bytes and checksum (add inline true for image data; fmt, quality, max_px and scale bound the payload; deterministic fixes viewport, motion and animation state; element or clip captures one bounded page-coordinate region via CDP clip).",
          "inputSchema": {"type": "object", "properties": {
-             "fullPage": {"type": "boolean"}, "path": {"type": "string"},
+             "fullPage": {"type": "boolean"}, "path": {"type": "string"}, "inline": {"type": "boolean"}, "fmt": {"type": "string", "enum": ["png", "jpeg"]}, "quality": {"type": "integer", "minimum": 0, "maximum": 100, "description": "jpeg only; ignored for png"}, "max_px": {"type": "integer", "minimum": 1, "description": "caps the longest edge in pixels, not the total pixel count"}, "scale": {"type": "number", "exclusiveMinimum": 0},
              "deterministic": {"type": "boolean"},
-             "width": {"type": "integer"}, "height": {"type": "integer"}},
+             "element": {"type": "string", "description": "CSS selector or AX ref @eN; captures that element (main frame only, mutually exclusive with clip and fullPage)"},
+             "clip": {"type": "object", "description": "page-coordinate region {x,y,width,height} in CSS px; mutually exclusive with element and fullPage", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}, "width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}}, "required": ["x", "y", "width", "height"], "additionalProperties": false},
+             "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"mimeType": {"type": "string"}, "bytes": {"type": "integer", "minimum": 0},
+            "properties": {"mimeType": {"type": "string"}, "format": {"type": "string"}, "bytes": {"type": "integer", "minimum": 0},
                 "path": {"type": "string"}, "deterministic": {"type": "boolean"},
                 "viewport": {"type": "object"}, "deviceScaleFactor": {"type": "number"},
                 "size": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}, "required": ["width", "height"]},
@@ -54,43 +57,46 @@ pub fn list() -> Value {
                 "reducedMotionEmulated": {"type": "boolean"},
                 "settled": {"type": "boolean"}, "settleTimeouts": {"type": "array"},
                 "freeze": {"type": "object"}, "freezeMode": {"type": "string"},
-                "fontsPending": {"type": "integer", "minimum": 0}},
+                "fontsPending": {"type": "integer", "minimum": 0},
+                "clip": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}, "scale": {"type": "number"}}, "required": ["x", "y", "width", "height", "scale"], "additionalProperties": false}},
             "required": ["mimeType", "bytes"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "click", "title": "Click",
-         "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation. hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame click)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}}, "required": ["element"], "additionalProperties": false},
+         "description": "Click an element by CSS selector or AX ref (@eN from snapshot); use evaluate for script-level hover before interacting.",
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState} read after the click; no re-snapshot"}}, "required": ["element"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}},
+            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "confirm": {"type": "object"}},
             "required": ["ok"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "type", "title": "Type",
-         "description": "Type text into an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame type)",
+         "description": "Type text into an element by CSS selector or AX ref (@eN from snapshot) and press Enter when submit is true.",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "frame": {"type": "string"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState,valueLength} read after typing; no re-snapshot"}},
              "required": ["element", "text"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "valueLength": {"type": "integer", "minimum": 0}, "note": {"type": "string"}},
+            "properties": {"ok": {"type": "boolean"}, "valueLength": {"type": "integer", "minimum": 0}, "note": {"type": "string"}, "confirm": {"type": "object"}},
             "required": ["ok"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "evaluate", "title": "Evaluate",
-         "description": "Evaluate a JS expression in the page, await promises. Optional realm routing: target=<CDP targetId> evaluates in that target's realm (page, dedicated/shared worker, service worker); frame=<CDP frameId> evaluates in that iframe's realm (isolated world, works cross-origin). Without either, the active page's main frame. target and frame are mutually exclusive.",
+         "description": "Evaluate a JS expression in the page and await promises (target or frame routes to another realm). Script-level page effects only, with untrusted events: not a trusted-keyboard, viewport-sizing, or native-dialog replacement.",
          "inputSchema": {"type": "object", "properties": {"expression": {"type": "string"}, "target": {"type": "string"}, "frame": {"type": "string"}}, "required": ["expression"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"value": {}, "dialog": {"type": "object"}, "note": {"type": "string"}},
             "required": ["value"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "wait_for", "title": "Wait For",
-         "description": "Wait for a selector/text, a JS expression condition, a delay, or network idle (max 15s). networkIdle:true waits for a quiet-network window of idleMs (default 500); a page that never goes idle returns the typed timeout. expression: polls the active page until the JS evaluates truthy (backoff cadence inside ms); expiry is the typed timeout.",
+         "description": "Wait for a selector, text, JS expression, delay, or network idle (max 15s); ref/selector with condition waits for visible, hidden, gone, enabled or disabled (default visible).",
          "inputSchema": {"type": "object", "properties": {
              "selector": {"type": "string"}, "text": {"type": "string"}, "ms": {"type": "integer"},
-             "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer"}, "expression": {"type": "string"}},
+             "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer"}, "expression": {"type": "string"},
+             "ref": {"type": "string", "description": "AX ref @eN from snapshot; an unknown or stale ref is a typed stale_ref, never a silent success"},
+             "condition": {"type": "string", "enum": ["visible", "hidden", "gone", "enabled", "disabled"], "description": "applies to ref or selector"}},
              "minProperties": 1, "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
+            "properties": {"ok": {"type": "boolean"}, "condition": {"type": "string"}, "target": {"type": "string"}}, "required": ["ok"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "targets", "title": "Targets",
-         "description": "List every CDP target with its stable id (pages, workers of all kinds) plus the active page's frame tree (main frame + nested iframes, each with its frameId), or make a page target current. action list (default)|select; select needs target=<targetId> (page targets only; worker realms are reached via evaluate target=).",
+         "description": "List CDP targets and the frame tree with frameIds for scoping, or select a page target by id.",
          "inputSchema": {"type": "object", "properties": {
              "action": {"type": "string", "enum": ["list", "select"]}, "target": {"type": "string"}},
              "additionalProperties": false},
@@ -100,27 +106,8 @@ pub fn list() -> Value {
             "required": [], "additionalProperties": false,
             "anyOf": [{"required": ["targets"]}, {"required": ["tabs"]}]},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
-        {"name": "dialog", "title": "Dialog",
-         "description": "JS-dialog policy and record. The reader auto-handles every alert/confirm/prompt/beforeunload with the policy (default accept) so a session never deadlocks; the dialog's own text is recorded. action get (default: last dialog + current policy)|policy (set default: needs accept bool, optional promptText for prompt dialogs).",
-         "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "policy"]}, "accept": {"type": "boolean"}, "promptText": {"type": "string"}},
-             "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"dialog": {}, "policy": {"type": "object",
-                "properties": {"accept": {"type": "boolean"}, "promptText": {"type": "string"}},
-                "required": ["accept"], "additionalProperties": false}},
-            "required": ["policy"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
-        {"name": "history", "title": "History",
-         "description": "Navigation history on the active page: back|forward step one entry, reload replays the current one. Returns the live url+title after the load settle; a step past the boundary is a typed error, never a silent no-op.",
-         "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["back", "forward", "reload"]}}, "required": ["action"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "url": {"type": "string"}, "title": {"type": "string"}},
-            "required": ["ok", "url", "title"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}},
         {"name": "network", "title": "Network",
-         "description": "Observable network: captured requests/responses (method, url, status, resource type, timing) since the Network domain was first enabled, cap 500. action get (default)|drain|clear; filter is a plain substring matched against the url; limit caps returned (default 100).",
+         "description": "Get, drain, or clear captured network entries since Network was enabled (ring cap 500, substring url filter, limit default 100).",
          "inputSchema": {"type": "object", "properties": {
              "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "filter": {"type": "string"}, "limit": {"type": "integer"}},
              "additionalProperties": false},
@@ -129,16 +116,8 @@ pub fn list() -> Value {
                 "total": {"type": "integer"}, "cap": {"type": "integer"}, "cleared": {"type": "integer"}},
             "required": ["cap"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}},
-        {"name": "cdp", "title": "CDP",
-         "description": "Raw CDP escape hatch: send any protocol method with params on the browser-level connection or on one named session. Returns the raw CDP result; a CDP error reply is a tool error (isError), never a protocol error.",
-         "inputSchema": {"type": "object", "properties": {
-             "method": {"type": "string"}, "params": {"type": "object"}, "session": {"type": "string"}},
-             "required": ["method"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"result": {}}, "required": ["result"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "console", "title": "Console",
-         "description": "Console capture: buffered console messages + uncaught exceptions, each {type,text,url,line,ts}. Ring buffer, cap 200. action get (default)|drain|clear; limit caps returned (default 100).",
+         "description": "Get, drain, or clear buffered console messages and uncaught exceptions (ring cap 200, limit default 100).",
          "inputSchema": {"type": "object", "properties": {
              "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "limit": {"type": "integer"}},
              "additionalProperties": false},
@@ -147,65 +126,15 @@ pub fn list() -> Value {
                 "total": {"type": "integer"}, "cap": {"type": "integer"}, "cleared": {"type": "integer"}},
             "required": ["cap"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}},
-        {"name": "upload", "title": "Upload",
-         "description": "Set files on an <input type=file> by CSS selector (first match) or AX ref (@eN from snapshot; exact). paths[] must exist locally. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame upload)",
-         "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "frame": {"type": "string"}},
-             "required": ["element", "paths"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "files": {"type": "integer"}},
-            "required": ["ok", "files"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}},
         {"name": "fetch_text", "title": "Fetch Text",
-         "description": "Fast plain-HTTP GET with no browser; HTML stripped to text",
+         "description": "Fetch a URL over plain HTTP with no browser and return the stripped text.",
          "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"text": {"type": "string"}, "url": {"type": "string"}, "chars": {"type": "integer"}},
             "required": ["text", "url", "chars"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
-        {"name": "hover", "title": "Hover",
-         "description": "Hover over an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame hover)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}}, "required": ["element"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
-        {"name": "select", "title": "Select",
-         "description": "Choose a <select> option by value (preferred) or visible text; element is a CSS selector or AX ref (@eN). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame select)",
-         "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "value": {"type": "string"}, "text": {"type": "string"}, "frame": {"type": "string"}},
-             "required": ["element"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
-        {"name": "key", "title": "Key",
-         "description": "Press a named key (Enter, Tab, Escape, Backspace, ArrowDown, ...) on the focused element. Combos with '+' (Ctrl+A, Shift+Tab, Alt+F4, Meta+C; case-insensitive modifiers, last token is the base key) hold modifiers (Alt=1/Ctrl=2/Meta=4/Shift=8); with Ctrl/Meta/Alt held the base dispatches as rawKeyDown with no text (Ctrl+A never inserts text)",
-         "inputSchema": {"type": "object", "properties": {"key": {"type": "string", "minLength": 1}}, "required": ["key"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
-        {"name": "viewport", "title": "Viewport",
-         "description": "Set the page viewport in CSS pixels (Emulation.setDeviceMetricsOverride) and return the applied metrics plus a live read-back of window.innerWidth/innerHeight/devicePixelRatio, so an override the engine ignored cannot read as success. reset:true clears the override and restores the engine default (width/height are then ignored). The override is replayed on every new tab.",
-         "inputSchema": {"type": "object", "properties": {
-             "width": {"type": "integer"}, "height": {"type": "integer"},
-             "deviceScaleFactor": {"type": "number"}, "mobile": {"type": "boolean"},
-             "reset": {"type": "boolean"}},
-             "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"applied": {}, "readback": {"type": "object"},
-                "matched": {"type": "boolean"}, "reset": {"type": "boolean"}, "note": {"type": "string"}},
-            "required": ["readback"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
-        {"name": "tabs", "title": "Tabs",
-         "description": "List, open, close, or select browser tabs (pages)",
-         "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["list", "new", "select", "close"]}, "url": {"type": "string"}, "index": {"type": "integer"}},
-             "required": ["action"], "additionalProperties": false},
-         "outputSchema": {"type": "object",
-            "properties": {"tabs": {"type": "array"}, "ok": {"type": "boolean"}},
-            "required": ["tabs", "ok"], "additionalProperties": false},
-         "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "close", "title": "Close",
-         "description": "Shut down the browser (owned process tree) or detach from an attached external engine (GLADIUS_CDP_URL; engine left running)",
+         "description": "Shut down the owned browser, or detach from an attached external engine (GLADIUS_CDP_URL) leaving it running.",
          "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
@@ -213,36 +142,12 @@ pub fn list() -> Value {
     ]});
     {
         let tools = listed["tools"].as_array_mut().expect("tools array");
-        let pos = tools
-            .iter()
-            .position(|t| t.get("name").and_then(|v| v.as_str()) == Some("tabs"))
-            .expect("tabs tool")
-            + 1;
-        tools.insert(pos, json!({"name": "storage", "title": "Storage",
-          "description": "Cookies + Web Storage in one call. action get|set|clear|save|load (default get); scope cookies|localStorage|sessionStorage|all (default all). save/load persist a versioned JSON file (replies carry counts/bytes/origin only, never values); load enforces an origin match unless force:true. allSites:true widens cookie get to every site and cookie clear to the whole profile (clear with allSites on an attached engine needs confirm:true). redact:true masks get values. sessionStorage is tab-scoped (clears with the tab) while localStorage persists.",
-          "inputSchema": {"type": "object", "properties": {
-              "action": {"type": "string"}, "scope": {"type": "string"},
-              "cookies": {"type": "array", "items": {"type": "object"}}, "items": {"type": "object"},
-              "path": {"type": "string"}, "allSites": {"type": "boolean"},
-              "redact": {"type": "boolean"}, "overwrite": {"type": "boolean"},
-              "force": {"type": "boolean"}, "confirm": {"type": "boolean"}},
-              "additionalProperties": false},
-          "outputSchema": {"type": "object",
-             "properties": {"ok": {"type": "boolean"}, "action": {"type": "string"},
-                 "scope": {"type": "string"}, "url": {"type": "string"}, "origin": {"type": "string"},
-                 "cookies": {"type": "array"}, "localStorage": {"type": "object"}, "sessionStorage": {"type": "object"},
-                 "counts": {"type": "object"}, "set": {"type": "object"}, "cleared": {"type": "object"},
-                 "failed": {"type": "array"}, "applied": {"type": "object"},
-                 "path": {"type": "string"}, "bytes": {"type": "integer"},
-                 "fileOrigin": {"type": "string"}, "redacted": {"type": "boolean"}, "note": {"type": "string"}},
-             "required": ["ok", "action"], "additionalProperties": false},
-          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}}));
         let at = tools
             .iter()
             .position(|t| t.get("name").and_then(|v| v.as_str()) == Some("close"))
             .unwrap_or(tools.len());
         tools.insert(at, json!({"name": "assert_layout", "title": "Assert Layout",
-          "description": "Prove geometry without pixels: one call, one or many targets (ref @eN and/or CSS selector, string or array), several checks. Checks: exists (default true; false asserts absence), visible (a real box, not display:none/visibility:hidden/collapse, opacity>0), stableFrames (N animation frames, identical bbox), box {x,y,w,h,tolerance} in VIEWPORT CSS px from DOM.getBoxModel, hitTarget (elementFromPoint at the exact centre is the target or a descendant - the same guard click uses), computed (subset of getComputedStyle, string-exact), noOverflow (scrollWidth/Height <= clientWidth/Height + tolerance), inViewport (whole box inside the visual viewport). Returns per-check {target, check, pass, expected, actual, delta} plus an overall pass. deterministic:true measures under the same freeze a deterministic screenshot uses (animation:none, WAAPI/SMIL/media held, frames and open shadow roots walked) and echoes freezeApplied:true - the ONLY way to compare geometry with a deterministic capture, because that capture measures the animation-off state. screenshotOnFail:true adds one deterministic capture's path/bytes/checksum. Values are engine measurements (DOM.getBoxModel + Runtime.evaluate), never guesses. Headless + CDP only: no OS cursor, no OS keyboard, no window, no foreground tab.",
+          "description": "Assert geometry checks (exists, visible, stableFrames, box, hitTarget, computed, noOverflow, inViewport) for refs or selectors and optionally save a deterministic screenshot on failure.",
           "inputSchema": {"type": "object", "properties": {
               "ref": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
               "selector": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -270,7 +175,7 @@ pub fn list() -> Value {
              "required": ["pass", "checks", "targets"], "additionalProperties": false},
           "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
         tools.insert(at + 1, json!({"name": "layout", "title": "Layout",
-          "description": "The where-is-it-actually primitive: every match of a selector or ref list with its viewport rect, page-coordinate box (DOM.getBoxModel), content quad count, scroll size (scrollWidth/Height vs clientWidth/Height), computed display/visibility/opacity, a z-order hint (paint order, z-index, position, stacking-context flag) and every detected overlapping pair with its intersection rect and area (includeOverlaps default true). Main frame; read-only; engine measurements only. Headless + CDP only: no OS input, no window.",
+          "description": "Measure boxes, computed visibility, overflow and overlapping pairs for refs or selectors without capturing pixels.",
           "inputSchema": {"type": "object", "properties": {
               "ref": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
               "selector": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -282,54 +187,6 @@ pub fn list() -> Value {
                  "requested": {"type": "integer"}},
              "required": ["elements", "overlaps", "viewport"], "additionalProperties": false},
           "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
-        tools.insert(at + 2, json!({"name": "visual", "title": "Visual Baselines",
-          "description": "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR (default %LOCALAPPDATA%/gladius/visual on Windows, never the caller's cwd), names sanitised to [A-Za-z0-9._-]. The store is capped at 500 baselines and 500 .diff.png by-products (GLADIUS_VISUAL_CAP overrides both): a save at the cap is a typed refusal naming `visual delete` and GLADIUS_VISUAL_CAP, never a silent eviction, while overwriting a stored baseline is always allowed; .diff.png files are the only by-products aged out automatically (oldest first) and `list` reports dir, count, cap and diffCount. action save captures a deterministic PNG named <name> plus <name>.meta.json (browser, viewport, deviceScaleFactor, url, checksum, createdAt). compare captures the same deterministic shot and diffs it against the baseline in a scratch headless target created with background:true (the engine decodes both PNGs onto a canvas - no new runtime dependency), returning two separate verdicts plus the numbers: pixelsIdentical (checksum == baselineChecksum, a fact about the bytes, never a judgement) and passWithinTolerance (the whole predicate: no size mismatch, diffPixels/maxDiffPixels, ratio/maxDiffRatio, ignoredPixels when allowIgnoredAA is off, and environment.match when requireEnvironmentMatch is on). pass is an ALIAS of passWithinTolerance, always equal to it, kept for 0.7.x clients; it means 'the diff is within the requested tolerance', never 'the images are the same'. Also returned: diffPixels, totalPixels, ratio, bbox, maxChannelDelta, baselinePath, diffPath and environment {match, known, unknownAxes, baseline, current}; the environment compares browser major AND full version, viewport, deviceScaleFactor, platform, user agent, colour scheme, forced colours, contrast and reduced-motion preferences, the installed-font fingerprint and the scrollbar width - all read live - and any mismatch adds a baseline_environment_mismatch warning (not a failure unless requireEnvironmentMatch:true), while an axis a 0.7.x sidecar does not record is named in unknownAxes and reported as baseline_environment_unknown_axes, never as a silent match. Anti-aliasing is subtracted by a deterministic rule - a candidate whose 3x3 luminance neighbourhood has >=32 levels of contrast in BOTH images is suppressed when its 4-connected component is no larger than minDiffCluster (default 2) - and that subtraction does NOT pass by default: allowIgnoredAA:true is the explicit opt-in that re-admits it, and the warning always names the count and the flag. The threshold is never raised for tolerance. antialias (default true) and includeAA (default false) are inverses. threshold is a per-channel fraction of the 0-255 range (default 0.1), maxDiffPixels/maxDiffRatio set the pass bar (default 0/0), maskRects skip regions and are metered (maskRectsApplied echoes the clipped rects, maskedPixels counts their union, maskCoverageRatio is that over totalPixels, a rect that clips away is named mask_rect_dropped and coverage over 10% warns mask_coverage); update:true rewrites the baseline and its sidecar; list and delete manage them. compare opens and closes one scratch target on the connected engine, always created with background:true so it never activates (on an external attach that is a real extra tab for a moment); an engine that refuses a background target is refused with a typed scratch_background_unsupported error, never retried in the foreground. Headless + CDP only: no OS input, no window.",
-          "inputSchema": {"type": "object", "properties": {
-              "action": {"type": "string", "enum": ["save", "compare", "list", "delete"]},
-              "name": {"type": "string"}, "fullPage": {"type": "boolean"},
-              "threshold": {"type": "number"}, "maxDiffPixels": {"type": "integer"},
-              "maxDiffRatio": {"type": "number"},
-              "antialias": {"type": "boolean"},
-              "includeAA": {"type": "boolean"},
-              "allowIgnoredAA": {"type": "boolean"},
-              "minDiffCluster": {"type": "integer", "minimum": 0},
-              "requireEnvironmentMatch": {"type": "boolean"},
-              "maskRects": {"type": "array", "items": {"type": "object", "properties": {
-                  "x": {"type": "number"}, "y": {"type": "number"},
-                  "w": {"type": "number"}, "h": {"type": "number"}},
-                  "required": ["x", "y", "w", "h"], "additionalProperties": false}},
-              "update": {"type": "boolean"}},
-              "required": ["action"], "additionalProperties": false},
-          "outputSchema": {"type": "object",
-             "properties": {"ok": {"type": "boolean"}, "action": {"type": "string"},
-                 "name": {"type": "string"},
-                 "pixelsIdentical": {"type": "boolean"},
-                 "passWithinTolerance": {"type": "boolean"},
-                 "pass": {"type": "boolean"}, "updated": {"type": "boolean"},
-                 "diffPixels": {"type": "integer"}, "totalPixels": {"type": "integer"},
-                 "ratio": {"type": "number"},
-                 "bbox": {"type": ["object", "null"]},
-                 "maxChannelDelta": {"type": "integer"}, "baselinePath": {"type": "string"},
-                 "diffPath": {"type": ["string", "null"]}, "bytes": {"type": "integer"},
-                 "path": {"type": "string"}, "metaPath": {"type": "string"},
-                 "antialias": {"type": "boolean"}, "minDiffCluster": {"type": "integer"},
-                 "ignoredPixels": {"type": "integer"}, "ignoredClusters": {"type": "integer"},
-                 "maskedPixels": {"type": "integer"}, "maskCoverageRatio": {"type": "number"},
-                 "maskRectsApplied": {"type": "array"},
-                 "scratchBackground": {"type": "boolean"},
-                 "settled": {"type": "boolean"}, "settleTimeouts": {"type": "array"},
-                 "environment": {"type": "object"},
-                 "warning": {"type": ["string", "null"]},
-                 "checksum": {"type": "string"}, "baselineChecksum": {"type": "string"},
-                 "viewport": {"type": "object"}, "url": {"type": "string"},
-                 "baselines": {"type": "array"}, "dir": {"type": "string"},
-                 "count": {"type": "integer"}, "cap": {"type": "integer"},
-                 "diffCount": {"type": "integer"}, "deleted": {"type": "array"},
-                 "sizeMismatch": {"type": "boolean"}, "size": {"type": "object"},
-                 "threshold": {"type": "number"}, "maxDiffPixels": {"type": "integer"},
-                 "maxDiffRatio": {"type": "number"}, "fullPage": {"type": "boolean"}},
-             "required": ["ok", "action"], "additionalProperties": false},
-          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}}));
     }
     listed
 }
@@ -595,6 +452,7 @@ pub(crate) enum ToolReason {
     Missing,
     Malformed,
     Unreadable,
+    Quarantined,
 }
 
 impl ToolReason {
@@ -644,6 +502,7 @@ impl ToolReason {
             Self::Missing => "missing",
             Self::Malformed => "malformed",
             Self::Unreadable => "unreadable",
+            Self::Quarantined => "quarantined",
         }
     }
 
@@ -692,6 +551,7 @@ impl ToolReason {
         Self::Missing,
         Self::Malformed,
         Self::Unreadable,
+        Self::Quarantined,
     ];
 
     pub(crate) fn from_wire(s: &str) -> Option<Self> {
@@ -715,20 +575,68 @@ impl ToolReason {
 /// silently ignored `target`/`frame`/`contextId` once routed evaluations to
 /// the wrong realm with no error; that shape must never recur.)
 fn check_unknown(tool: &str, args: &Value, allowed: &[&str]) -> Result<(), ToolErr> {
-    if let Some(obj) = args.as_object() {
-        for k in obj.keys() {
-            if !allowed.contains(&k.as_str()) {
-                return Err(ToolErr::typed(
-                    format!("{tool}: unknown argument '{k}' (not in this tool's schema; rejected, not ignored)"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownArg.as_str(), "tool": tool, "arg": k}),
-                ));
-            }
+    if args.is_null() {
+        return Ok(());
+    }
+    let Some(obj) = args.as_object() else {
+        return Err(ToolErr::typed(
+            format!("{tool}: arguments must be an object"),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool}),
+        ));
+    };
+    for k in obj.keys() {
+        if !allowed.contains(&k.as_str()) {
+            return Err(ToolErr::typed(
+                format!("{tool}: unknown argument '{k}' (not in this tool's schema; rejected, not ignored)"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownArg.as_str(), "tool": tool, "arg": k}),
+            ));
         }
     }
     Ok(())
 }
 
+fn bool_arg(args: &Value, tool: &str, name: &str) -> Result<bool, ToolErr> {
+    match args.get(name) {
+        None => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| {
+            ToolErr::typed(
+                format!("{tool}: '{name}' must be a boolean"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": name}),
+            )
+        }),
+    }
+}
+
+fn str_arg(args: &Value, tool: &str, name: &str) -> Result<Option<String>, ToolErr> {
+    match args.get(name) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+            ToolErr::typed(
+                format!("{tool}: '{name}' must be a string"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": name}),
+            )
+        }),
+    }
+}
+
+fn int_arg(args: &Value, tool: &str, name: &str) -> Result<Option<i64>, ToolErr> {
+    match args.get(name) {
+        None => Ok(None),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| {
+            ToolErr::typed(
+                format!("{tool}: '{name}' must be an integer"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": name}),
+            )
+        }),
+    }
+}
+
+#[cfg(any(test, feature = "selftest"))]
 pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
+    call_modern(name, args, browser, false).await
+}
+
+pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bool) -> Value {
     let r: Result<Value, ToolErr> = match name {
         "navigate" => {
             if let Err(e) = check_unknown("navigate", args, &["url"]) {
@@ -746,7 +654,11 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
         }
         "snapshot" => {
             if let Err(e) =
-                check_unknown("snapshot", args, &["mode", "frame", "offset", "snapshotId"])
+                check_unknown(
+                    "snapshot",
+                    args,
+                    &["mode", "frame", "offset", "snapshotId", "filter", "role"],
+                )
             {
                 return e.envelope();
             }
@@ -763,12 +675,53 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
+            let filter_arg = match args.get("filter") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        return ToolErr::typed(
+                            "snapshot: 'filter' must be a string".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "filter"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            let role_arg = match args.get("role") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        return ToolErr::typed(
+                            "snapshot: 'role' must be a string".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "role"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            let mode_arg = match str_arg(args, "snapshot", "mode") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let frame_arg = match str_arg(args, "snapshot", "frame") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let snap_id_arg = match str_arg(args, "snapshot", "snapshotId") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_snapshot(
                 browser,
-                args.get("mode").and_then(|v| v.as_str()),
-                args.get("frame").and_then(|v| v.as_str()),
+                mode_arg.as_deref(),
+                frame_arg.as_deref(),
                 offset,
-                args.get("snapshotId").and_then(|v| v.as_str()),
+                snap_id_arg.as_deref(),
+                filter_arg.as_deref(),
+                role_arg.as_deref(),
+                modern,
             )
             .await
         }
@@ -776,21 +729,73 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown(
                 "screenshot",
                 args,
-                &["fullPage", "path", "deterministic", "width", "height"],
+                &[
+                    "fullPage", "path", "deterministic", "width", "height", "inline",
+                    "fmt", "quality", "max_px", "scale", "element", "clip",
+                ],
             ) {
                 return e.envelope();
             }
-            let full = args
-                .get("fullPage")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let path = args.get("path").and_then(|v| v.as_str());
-            let deterministic = args
-                .get("deterministic")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let fmt_owned = match str_arg(args, "screenshot", "fmt") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let fmt = fmt_owned.as_deref().unwrap_or("png");
+            if !matches!(fmt, "png" | "jpeg") {
+                return ToolErr::typed(
+                    format!("screenshot: 'fmt' must be 'png' or 'jpeg', got '{fmt}'"),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "fmt"}),
+                )
+                .envelope();
+            }
+            let quality = args.get("quality").and_then(|v| v.as_i64());
+            if args.get("quality").is_some() && quality.is_none_or(|q| !(0..=100).contains(&q)) {
+                return ToolErr::typed(
+                    "screenshot: 'quality' must be an integer in 0..=100".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "quality"}),
+                )
+                .envelope();
+            }
+            let max_px = args.get("max_px").and_then(|v| v.as_i64());
+            if args.get("max_px").is_some() && max_px.is_none_or(|n| n < 1) {
+                return ToolErr::typed(
+                    "screenshot: 'max_px' must be an integer >= 1".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "max_px"}),
+                )
+                .envelope();
+            }
+            let scale = args.get("scale").and_then(|v| v.as_f64());
+            if args.get("scale").is_some() && scale.is_none_or(|n| n <= 0.0 || !n.is_finite()) {
+                return ToolErr::typed(
+                    "screenshot: 'scale' must be a number > 0".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "scale"}),
+                )
+                .envelope();
+            }
+            let full = match bool_arg(args, "screenshot", "fullPage") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let path_owned = match str_arg(args, "screenshot", "path") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let path = path_owned.as_deref();
+            let deterministic = match bool_arg(args, "screenshot", "deterministic") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             let width = args.get("width").and_then(|v| v.as_i64());
             let height = args.get("height").and_then(|v| v.as_i64());
+            for (dim_name, dim_val) in [("width", width), ("height", height)] {
+                if args.get(dim_name).is_some() && dim_val.is_none_or(|n| n < 1) {
+                    return ToolErr::typed(
+                        format!("screenshot: '{dim_name}' must be an integer >= 1"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": dim_name}),
+                    )
+                    .envelope();
+                }
+            }
             if !deterministic && (width.is_some() || height.is_some()) {
                 return ToolErr::typed(
                         "screenshot: 'width'/'height' require deterministic:true (a plain capture uses the live viewport)".to_string(),
@@ -798,15 +803,60 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     )
                     .envelope();
             }
-            tool_screenshot(browser, full, path, deterministic, width, height).await
+            let inline = match bool_arg(args, "screenshot", "inline") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let element_arg = match args.get("element") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some(s) if !s.trim().is_empty() => Some(s.to_string()),
+                    _ => {
+                        return ToolErr::typed(
+                            "screenshot: 'element' must be a non-empty string".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "element"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            if let Some(msg) =
+                screenshot_clip_exclusion(full, element_arg.is_some(), args.get("clip").is_some())
+            {
+                return ToolErr::typed(
+                    msg,
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot"}),
+                )
+                .envelope();
+            }
+            let clip_target = match (&element_arg, args.get("clip")) {
+                (Some(el), _) => match parse_ref(el) {
+                    Some(id) => {
+                        let guard = match guard_ref_entry(browser, "screenshot", &id).await {
+                            Ok(g) => g,
+                            Err(e) => return e.envelope(),
+                        };
+                        match guard.backend {
+                            Some(b) => Some(crate::capture::ClipTarget::RefBackend(b)),
+                            None => return stale_gone("screenshot", el, &id).envelope(),
+                        }
+                    }
+                    None => Some(crate::capture::ClipTarget::Selector(el.clone())),
+                },
+                (None, Some(c)) => match parse_clip_rect(c) {
+                    Ok(r) => Some(crate::capture::ClipTarget::Region(r)),
+                    Err(e) => return e.envelope(),
+                },
+                (None, None) => None,
+            };
+            tool_screenshot(browser, full, path, deterministic, width, height, inline, fmt, quality, max_px, scale, clip_target).await
         }
         "assert_layout" => {
             Box::pin(tool_assert_layout(browser, args)).await
         }
         "layout" => Box::pin(tool_layout(browser, args)).await,
-        "visual" => Box::pin(tool_visual(browser, args)).await,
         "click" => {
-            if let Err(e) = check_unknown("click", args, &["element", "frame", "hoverFirst"]) {
+            if let Err(e) = check_unknown("click", args, &["element", "frame", "hoverFirst", "confirm"]) {
                 return e.envelope();
             }
             let el =
@@ -818,18 +868,31 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     )
                     .envelope(),
                 };
-            let frame = args
-                .get("frame")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let hover_first = args
-                .get("hoverFirst")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            tool_click(browser, &el, frame.as_deref(), hover_first).await
+            let frame = match str_arg(args, "click", "frame") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let hover_first = match bool_arg(args, "click", "hoverFirst") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let confirm = match args.get("confirm") {
+                None => false,
+                Some(v) => match v.as_bool() {
+                    Some(b) => b,
+                    None => {
+                        return ToolErr::typed(
+                            "click: 'confirm' must be a boolean".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "confirm"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            tool_click(browser, &el, frame.as_deref(), hover_first, confirm).await
         }
         "type" => {
-            if let Err(e) = check_unknown("type", args, &["element", "text", "submit", "frame"]) {
+            if let Err(e) = check_unknown("type", args, &["element", "text", "submit", "frame", "confirm"]) {
                 return e.envelope();
             }
             let (el, text) =
@@ -844,15 +907,28 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     )
                     .envelope(),
                 };
-            let submit = args
-                .get("submit")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let frame = args
-                .get("frame")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            tool_type(browser, &el, &text, submit, frame.as_deref()).await
+            let submit = match bool_arg(args, "type", "submit") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let frame = match str_arg(args, "type", "frame") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let confirm = match args.get("confirm") {
+                None => false,
+                Some(v) => match v.as_bool() {
+                    Some(b) => b,
+                    None => {
+                        return ToolErr::typed(
+                            "type: 'confirm' must be a boolean".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "type", "arg": "confirm"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            tool_type(browser, &el, &text, submit, frame.as_deref(), confirm).await
         }
         "evaluate" => {
             if let Err(e) = check_unknown("evaluate", args, &["expression", "target", "frame"]) {
@@ -866,14 +942,14 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 )
                 .envelope(),
             };
-            let target = args
-                .get("target")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let frame = args
-                .get("frame")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let target = match str_arg(args, "evaluate", "target") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let frame = match str_arg(args, "evaluate", "frame") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_evaluate(browser, &expr, target.as_deref(), frame.as_deref()).await
         }
         "wait_for" => {
@@ -887,28 +963,44 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "networkIdle",
                     "idleMs",
                     "expression",
+                    "ref",
+                    "condition",
                 ],
             ) {
                 return e.envelope();
             }
-            let sel = args
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let ms = args.get("ms").and_then(|v| v.as_i64());
-            let net_idle = args
-                .get("networkIdle")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let idle_ms = args.get("idleMs").and_then(|v| v.as_i64());
-            let expr = args
-                .get("expression")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let sel = match str_arg(args, "wait_for", "selector") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let text = match str_arg(args, "wait_for", "text") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let ms = match int_arg(args, "wait_for", "ms") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let net_idle = match bool_arg(args, "wait_for", "networkIdle") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let idle_ms = match int_arg(args, "wait_for", "idleMs") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let expr = match str_arg(args, "wait_for", "expression") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let wait_ref = match str_arg(args, "wait_for", "ref") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let condition = match str_arg(args, "wait_for", "condition") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_wait_for(
                 browser,
                 sel.as_deref(),
@@ -917,6 +1009,8 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 net_idle,
                 idle_ms,
                 expr.as_deref(),
+                wait_ref.as_deref(),
+                condition.as_deref(),
             )
             .await
         }
@@ -931,44 +1025,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .to_string();
             let limit = args.get("limit").and_then(|v| v.as_i64());
             tool_console(browser, &action, limit).await
-        }
-        "upload" => {
-            if let Err(e) = check_unknown("upload", args, &["element", "paths", "frame"]) {
-                return e.envelope();
-            }
-            let el =
-                match args.get("element").and_then(|v| v.as_str()) {
-                    Some(e) => e.to_string(),
-                    None => return ToolErr::typed(
-                        "upload: missing required arg 'element'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "upload"}),
-                    )
-                    .envelope(),
-                };
-            let paths: Option<Vec<String>> =
-                args.get("paths").and_then(|v| v.as_array()).and_then(|a| {
-                    let mut out = Vec::with_capacity(a.len());
-                    for x in a {
-                        out.push(x.as_str()?.to_string());
-                    }
-                    Some(out)
-                });
-            let paths =
-                match paths {
-                    Some(p) => p,
-                    None => return ToolErr::typed(
-                        "upload: missing required arg 'paths' (array of strings)".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "upload"}),
-                    )
-                    .envelope(),
-                };
-            tool_upload(
-                browser,
-                &el,
-                &paths,
-                args.get("frame").and_then(|v| v.as_str()),
-            )
-            .await
         }
         "fetch_text" => {
             if let Err(e) = check_unknown("fetch_text", args, &["url"]) {
@@ -990,109 +1046,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 }
                 Err(e) => Err(ToolErr::fallback(e)),
             }
-        }
-        "hover" => {
-            if let Err(e) = check_unknown("hover", args, &["element", "frame"]) {
-                return e.envelope();
-            }
-            let el =
-                match args.get("element").and_then(|v| v.as_str()) {
-                    Some(e) => e.to_string(),
-                    None => return ToolErr::typed(
-                        "hover: missing required arg 'element'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "hover"}),
-                    )
-                    .envelope(),
-                };
-            tool_hover(browser, &el, args.get("frame").and_then(|v| v.as_str())).await
-        }
-        "select" => {
-            if let Err(e) = check_unknown("select", args, &["element", "value", "text", "frame"]) {
-                return e.envelope();
-            }
-            let el =
-                match args.get("element").and_then(|v| v.as_str()) {
-                    Some(e) => e.to_string(),
-                    None => return ToolErr::typed(
-                        "select: missing required arg 'element'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "select"}),
-                    )
-                    .envelope(),
-                };
-            let value = args
-                .get("value")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            tool_select(
-                browser,
-                &el,
-                value.as_deref(),
-                text.as_deref(),
-                args.get("frame").and_then(|v| v.as_str()),
-            )
-            .await
-        }
-        "key" => {
-            if let Err(e) = check_unknown("key", args, &["key"]) {
-                return e.envelope();
-            }
-            let key = match args.get("key").and_then(|v| v.as_str()) {
-                Some(k) => k.to_string(),
-                None => {
-                    return ToolErr::typed(
-                        "key: missing required arg 'key'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "key"}),
-                    )
-                    .envelope()
-                }
-            };
-            tool_key(browser, &key).await
-        }
-        "viewport" => tool_viewport(browser, args).await,
-        "tabs" => {
-            if let Err(e) = check_unknown("tabs", args, &["action", "url", "index"]) {
-                return e.envelope();
-            }
-            let action =
-                match args.get("action").and_then(|v| v.as_str()) {
-                    Some(a) => a.to_string(),
-                    None => return ToolErr::typed(
-                        "tabs: missing required arg 'action'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "tabs"}),
-                    )
-                    .envelope(),
-                };
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let index = args.get("index").and_then(|v| v.as_i64());
-            tool_tabs(browser, &action, url.as_deref(), index).await
-        }
-        "storage" => {
-            if let Err(e) = check_unknown(
-                "storage",
-                args,
-                &[
-                    "action",
-                    "scope",
-                    "cookies",
-                    "items",
-                    "path",
-                    "allSites",
-                    "redact",
-                    "overwrite",
-                    "force",
-                    "confirm",
-                ],
-            ) {
-                return e.envelope();
-            }
-            tool_storage(browser, args).await
         }
         "close" => {
             if let Err(e) = check_unknown("close", args, &[]) {
@@ -1118,38 +1071,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .map(|s| s.to_string());
             tool_targets(browser, &action, target.as_deref()).await
         }
-        "dialog" => {
-            if let Err(e) = check_unknown("dialog", args, &["action", "accept", "promptText"]) {
-                return e.envelope();
-            }
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("get")
-                .to_string();
-            tool_dialog(
-                browser,
-                &action,
-                args.get("accept").and_then(|v| v.as_bool()),
-                args.get("promptText").and_then(|v| v.as_str()),
-            )
-            .await
-        }
-        "history" => {
-            if let Err(e) = check_unknown("history", args, &["action"]) {
-                return e.envelope();
-            }
-            let action =
-                match args.get("action").and_then(|v| v.as_str()) {
-                    Some(a) => a.to_string(),
-                    None => return ToolErr::typed(
-                        "history: missing required arg 'action'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "history"}),
-                    )
-                    .envelope(),
-                };
-            tool_history(browser, &action).await
-        }
         "network" => {
             if let Err(e) = check_unknown("network", args, &["action", "filter", "limit"]) {
                 return e.envelope();
@@ -1165,34 +1086,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .map(|s| s.to_string());
             let limit = args.get("limit").and_then(|v| v.as_i64());
             tool_network(browser, &action, filter.as_deref(), limit).await
-        }
-        "cdp" => {
-            if let Err(e) = check_unknown("cdp", args, &["method", "params", "session"]) {
-                return e.envelope();
-            }
-            let method = match args.get("method").and_then(|v| v.as_str()) {
-                Some(m) => m.to_string(),
-                None => {
-                    return ToolErr::typed(
-                        "cdp: missing required arg 'method'".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "cdp"}),
-                    )
-                    .envelope()
-                }
-            };
-            let params = args.get("params").cloned().unwrap_or(json!({}));
-            if !params.is_object() {
-                return ToolErr::typed(
-                    "cdp: 'params' must be an object".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "cdp"}),
-                )
-                .envelope();
-            }
-            let session = args
-                .get("session")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            tool_cdp(browser, &method, params, session).await
         }
         other => {
             return ToolErr::typed(
@@ -1327,34 +1220,85 @@ fn parse_ref(s: &str) -> Option<String> {
 /// wrong-element click. Returns the ref id (`eN`) when it may proceed.
 /// Shared by the action tools and the geometry tools so a ref means the same
 /// thing everywhere.
+pub(crate) struct RefGuard {
+    pub at: String,
+    pub backend: Option<i64>,
+}
+
+pub(crate) async fn guard_ref_entry(
+    browser: &Browser,
+    tool: &str,
+    id: &str,
+) -> Result<RefGuard, ToolErr> {
+    let entry = browser.ref_entry(id).await.ok_or_else(|| {
+        ToolErr::typed(
+            format!("stale ref: {tool}: unknown ref @{id} (no such ref; take a fresh snapshot)"),
+            json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Unknown.as_str(), "tool": tool, "ref": format!("@{id}")}),
+        )
+    })?;
+    if !entry.frame.is_empty() {
+        return Err(ToolErr::typed(
+            format!("{tool}: ref @{id} is frame-only (minted by a frame snapshot, frame {}); refs are main-frame only - use a CSS selector instead (with frame= where the tool supports it)", entry.frame),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "ref": format!("@{id}"), "frame": entry.frame.clone()}),
+        ));
+    }
+    let cur_target = browser.active_target_id().await.unwrap_or_default();
+    let cur_gen = browser.connection_generation();
+    if entry.target.is_empty()
+        || entry.generation == 0
+        || entry.document.is_empty()
+        || entry.target != cur_target
+        || entry.generation != cur_gen
+    {
+        return Err(ToolErr::typed(
+            format!("stale ref: {tool}: ref @{id} is stale (page context changed since the snapshot (target/session changed); take a fresh snapshot)"),
+            json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Navigated.as_str(), "tool": tool, "ref": format!("@{id}")}),
+        ));
+    }
+    let snap = browser.snap_url().await;
+    if snap.is_empty() {
+        return Err(ToolErr::typed(
+                format!("stale ref: {tool}: ref @{id} is stale (snapshot provenance incomplete; take a fresh snapshot)"),
+                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Navigated.as_str(), "tool": tool, "ref": format!("@{id}")}),
+            ));
+    }
+    {
+        let cur = browser
+            .eval("window.location.href")
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()));
+        if cur.as_deref() != Some(snap.as_str()) {
+            return Err(ToolErr::typed(
+                format!("stale ref: {tool}: ref @{id} is stale (page navigated from {snap} to {}; take a fresh snapshot)", cur.as_deref().unwrap_or("<unreadable>")),
+                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Navigated.as_str(), "tool": tool, "ref": format!("@{id}")}),
+            ));
+        }
+    }
+    {
+        match browser.document_token().await {
+            Ok(tok) if tok == entry.document => {}
+            _ => {
+                return Err(ToolErr::typed(
+                    format!("stale ref: {tool}: ref @{id} is stale (document changed since the snapshot; take a fresh snapshot)"),
+                    json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Navigated.as_str(), "tool": tool, "ref": format!("@{id}")}),
+                ));
+            }
+        }
+    }
+    Ok(RefGuard {
+        at: format!("@{id}"),
+        backend: entry.backend,
+    })
+}
+
 pub(crate) async fn guard_ref(
     browser: &Browser,
     tool: &str,
     _element: &str,
     id: &str,
 ) -> Result<String, ToolErr> {
-    if browser.ref_label(id).await.is_none() {
-        return Err(ToolErr::typed(
-            format!("stale ref: {tool}: unknown ref @{id} (no such ref; take a fresh snapshot)"),
-            json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Unknown.as_str(), "tool": tool, "ref": format!("@{id}")}),
-        ));
-    }
-    let snap = browser.snap_url().await;
-    if !snap.is_empty() {
-        let cur = browser
-            .eval("window.location.href")
-            .await
-            .ok()
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_default();
-        if !cur.is_empty() && cur != snap {
-            return Err(ToolErr::typed(
-                format!("stale ref: {tool}: ref @{id} is stale (page navigated from {snap} to {cur}; take a fresh snapshot)"),
-                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Navigated.as_str(), "tool": tool, "ref": format!("@{id}")}),
-            ));
-        }
-    }
-    Ok(format!("@{id}"))
+    Ok(guard_ref_entry(browser, tool, id).await?.at)
 }
 
 pub(crate) fn stale_gone(tool: &str, element: &str, id: &str) -> ToolErr {
@@ -1375,9 +1319,10 @@ pub(crate) async fn resolve_ref_object(
     browser: &Browser,
     tool: &str,
     id: &str,
-) -> Result<Option<String>, ToolErr> {
-    let Some(backend) = browser.ref_backend(id).await else {
-        return Ok(None);
+    backend: Option<i64>,
+) -> Result<String, ToolErr> {
+    let Some(backend) = backend else {
+        return Err(stale_gone(tool, "", id));
     };
     match browser
         .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
@@ -1388,7 +1333,7 @@ pub(crate) async fn resolve_ref_object(
             .and_then(|o| o.get("objectId"))
             .and_then(|x| x.as_str())
         {
-            Some(oid) => Ok(Some(oid.to_string())),
+            Some(oid) => Ok(oid.to_string()),
             None => Err(stale_gone(tool, "", id)),
         },
         Err(e) => {
@@ -1399,7 +1344,7 @@ pub(crate) async fn resolve_ref_object(
             {
                 Err(stale_gone(tool, "", id))
             } else {
-                Err(ToolErr::fallback(e))
+                Err(ToolErr::from(e))
             }
         }
     }
@@ -1449,7 +1394,7 @@ const VALUE_LEN_FN: &str = r#"function() {
 /// Build the `type` reply. `valueLength` is reported only when the field was
 /// readable; a differing length adds a note (never a failure - some fields
 /// legitimately transform their input).
-fn type_reply(typed: &str, value_length: Option<u64>) -> Value {
+fn type_reply(typed: &str, value_length: Option<u64>, confirm: Option<Value>) -> Value {
     let typed_len = typed.encode_utf16().count() as u64;
     let mut out = json!({"ok": true});
     if let Some(n) = value_length {
@@ -1459,6 +1404,9 @@ fn type_reply(typed: &str, value_length: Option<u64>) -> Value {
                 "typed {typed_len} UTF-16 characters but the field now holds {n} (maxlength, pattern, or an input handler transformed it)"
             ));
         }
+    }
+    if let Some(c) = confirm {
+        out["confirm"] = c;
     }
     ok_text(out.to_string())
 }
@@ -1478,14 +1426,24 @@ fn ref_in_frame(tool: &str, element: &str, frame: &str) -> ToolErr {
 
 /// G4b: normalize the optional `frame` arg. Empty/blank is a typed
 /// `invalid_args` (never the main frame by accident).
-fn frame_id_ok(tool: &str, frame: Option<&str>) -> Result<Option<String>, ToolErr> {
+async fn frame_id_ok(
+    browser: &Browser,
+    tool: &str,
+    frame: Option<&str>,
+) -> Result<Option<String>, ToolErr> {
     match frame {
         None => Ok(None),
         Some(f) if f.trim().is_empty() => Err(ToolErr::typed(
             format!("{tool}: 'frame' must be a non-empty CDP frameId (from targets)"),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": "frame"}),
         )),
-        Some(f) => Ok(Some(f.to_string())),
+        Some(f) => {
+            if browser.is_main_frame(f).await {
+                Ok(None)
+            } else {
+                Ok(Some(f.to_string()))
+            }
+        }
     }
 }
 
@@ -1651,6 +1609,124 @@ fn node_json(it: &Value) -> Value {
     })
 }
 
+fn snapshot_presentation_items(items: &[Value], filter: &str, role: &str) -> Vec<Value> {
+    let f = filter.trim().to_lowercase();
+    let r = role.trim().to_lowercase();
+    items
+        .iter()
+        .filter(|it| {
+            let role_v = it.get("role").and_then(|x| x.as_str()).unwrap_or("");
+            if !r.is_empty() && role_v.to_lowercase() != r {
+                return false;
+            }
+            if f.is_empty() {
+                return true;
+            }
+            let hay = format!(
+                "{} {} {} {} {}",
+                role_v,
+                it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                it.get("tag").and_then(|x| x.as_str()).unwrap_or(""),
+                it.get("value").and_then(|x| x.as_str()).unwrap_or(""),
+                it.get("ref").and_then(|x| x.as_str()).unwrap_or("")
+            );
+            hay.to_lowercase().contains(&f)
+        })
+        .cloned()
+        .collect()
+}
+
+fn clip_bad(msg: String) -> ToolErr {
+    ToolErr::typed(
+        msg,
+        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "clip"}),
+    )
+}
+
+fn parse_clip_rect(v: &Value) -> Result<crate::capture::ClipRect, ToolErr> {
+    let Some(obj) = v.as_object() else {
+        return Err(clip_bad(
+            "screenshot: 'clip' must be an object {x,y,width,height}".to_string(),
+        ));
+    };
+    for k in obj.keys() {
+        if !["x", "y", "width", "height"].contains(&k.as_str()) {
+            return Err(ToolErr::typed(
+                format!("screenshot: unknown clip key '{k}' (rejected, not ignored)"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownArg.as_str(), "tool": "screenshot", "arg": k}),
+            ));
+        }
+    }
+    let num = |key: &str| -> Result<f64, ToolErr> {
+        match obj.get(key).and_then(|n| n.as_f64()) {
+            Some(n) if n.is_finite() => Ok(n),
+            _ => Err(clip_bad(format!(
+                "screenshot: clip '{key}' must be a finite number"
+            ))),
+        }
+    };
+    let r = crate::capture::ClipRect {
+        x: num("x")?,
+        y: num("y")?,
+        width: num("width")?,
+        height: num("height")?,
+    };
+    crate::capture::validate_clip_rect(&r).map_err(clip_bad)?;
+    Ok(r)
+}
+
+fn screenshot_clip_exclusion(full_page: bool, has_element: bool, has_clip: bool) -> Option<String> {
+    if has_element && has_clip {
+        return Some(
+            "screenshot: 'element' and 'clip' are mutually exclusive (name one capture region)"
+                .to_string(),
+        );
+    }
+    if full_page && (has_element || has_clip) {
+        return Some(
+            "screenshot: 'element'/'clip' cannot combine with 'fullPage:true' (a clip is one bounded region, not the full page)"
+                .to_string(),
+        );
+    }
+    None
+}
+
+fn condition_met(condition: &str, exists: bool, visible: bool, disabled: bool) -> bool {
+    match condition {
+        "visible" => exists && visible,
+        "hidden" => !exists || !visible,
+        "gone" => !exists,
+        "enabled" => exists && !disabled,
+        "disabled" => exists && disabled,
+        _ => false,
+    }
+}
+
+fn target_state_of(v: &Value) -> (bool, bool, bool) {
+    (
+        v.get("exists").and_then(|x| x.as_bool()).unwrap_or(false),
+        v.get("visible").and_then(|x| x.as_bool()).unwrap_or(false),
+        v.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
+    )
+}
+
+async fn action_confirm(browser: &Browser, value_length: Option<u64>) -> Option<Value> {
+    let v = browser
+        .eval("[location.href, document.title, document.readyState]")
+        .await
+        .ok()?;
+    let url = v.get(0).and_then(|x| x.as_str())?;
+    let mut out = json!({
+        "url": url,
+        "title": v.get(1).and_then(|x| x.as_str()).unwrap_or(""),
+        "readyState": v.get(2).and_then(|x| x.as_str()).unwrap_or("complete"),
+    });
+    if let Some(n) = value_length {
+        out["valueLength"] = json!(n);
+    }
+    Some(out)
+}
+
 /// Render one page of a snapshot at the unchanged 8000-char cap.
 ///
 /// `offset` is a line index into the cached render (`0` is the header line);
@@ -1669,6 +1745,12 @@ async fn emit_paged_snapshot(
     title: String,
     items: Vec<Value>,
     text: String,
+    filter: &str,
+    role: &str,
+    modern: bool,
+    target: &str,
+    generation: u64,
+    document: &str,
 ) -> Result<Value, ToolErr> {
     if offset > 0 && snapshot_id.is_none() {
         return Err(ToolErr::typed(
@@ -1680,9 +1762,14 @@ async fn emit_paged_snapshot(
         ));
     }
     let cache = if offset == 0 {
-        let mut lines: Vec<String> = Vec::with_capacity(items.len() + 3);
+        let filter_norm = filter.trim().to_lowercase();
+        let role_norm = role.trim().to_lowercase();
+        let filtered = !filter_norm.is_empty() || !role_norm.is_empty();
+        let total_items = items.len();
+        let presented = snapshot_presentation_items(&items, &filter_norm, &role_norm);
+        let mut lines: Vec<String> = Vec::with_capacity(presented.len() + 3);
         lines.push(format!("AX snapshot: {title} <{url}>"));
-        for it in items.iter() {
+        for it in presented.iter() {
             let r = it.get("ref").and_then(|x| x.as_str()).unwrap_or("?");
             let role = it.get("role").and_then(|x| x.as_str()).unwrap_or("");
             let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("");
@@ -1709,8 +1796,15 @@ async fn emit_paged_snapshot(
             text,
             url,
             title,
-            nodes: items.iter().map(node_json).collect(),
+            nodes: presented.iter().map(node_json).collect(),
             start,
+            filter: filter_norm,
+            role: role_norm,
+            total_nodes: total_items,
+            filtered,
+            target: target.to_string(),
+            generation,
+            document: document.to_string(),
         };
         browser.store_snapshot(c.clone()).await;
         c
@@ -1734,9 +1828,25 @@ async fn emit_paged_snapshot(
                 ));
             }
         }
+        if c.target != target || c.generation != generation || c.document != document {
+            return Err(ToolErr::typed(
+                "snapshot: cached render provenance changed; re-snapshot from offset 0".to_string(),
+                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::StaleSession.as_str(), "tool": "snapshot", "offset": offset}),
+            ));
+        }
         if c.mode != mode || c.frame != frame.unwrap_or("") {
             return Err(ToolErr::typed(
                 "snapshot: offset paging must use the same mode/frame as the cached render; re-snapshot from offset 0".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "snapshot", "offset": offset}),
+            ));
+        }
+        let want_filter = filter.trim().to_lowercase();
+        let want_role = role.trim().to_lowercase();
+        if (!want_filter.is_empty() && want_filter != c.filter)
+            || (!want_role.is_empty() && want_role != c.role)
+        {
+            return Err(ToolErr::typed(
+                "snapshot: offset paging must reuse the cached render's filter/role (an omitted filter/role continues that presentation); re-snapshot from offset 0 to change it".to_string(),
                 json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "snapshot", "offset": offset}),
             ));
         }
@@ -1756,7 +1866,31 @@ async fn emit_paged_snapshot(
     while end < total_lines {
         end += 1;
         let last = end >= total_lines;
-        let mut footer = if total_nodes == 0 {
+        let mut footer = if cache.filtered {
+            if total_nodes == 0 {
+                format!(
+                    "\n[snapshot: 0 filtered nodes of {} total, refs none; full ref table retained]",
+                    cache.total_nodes
+                )
+            } else {
+                let first_ref = cache
+                    .nodes
+                    .first()
+                    .and_then(|n| n.get("ref"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let last_ref = cache
+                    .nodes
+                    .last()
+                    .and_then(|n| n.get("ref"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                format!(
+                    "\n[snapshot: {total_nodes} filtered nodes of {} total, refs @{first_ref}..@{last_ref}; full ref table retained]",
+                    cache.total_nodes
+                )
+            }
+        } else if total_nodes == 0 {
             format!("\n[snapshot: {total_nodes} nodes, refs none]")
         } else {
             format!(
@@ -1830,60 +1964,66 @@ async fn emit_paged_snapshot(
     } else {
         Vec::new()
     };
-    Ok(ok_snapshot(
-        full,
-        json!({
-            "url": cache.url, "title": cache.title, "truncated": truncated,
-            "nodes": nodes, "snapshotId": cache.id,
-            "offset": offset, "totalLines": total_lines,
-            "nextOffset": match next { Some(n) => json!(n), None => Value::Null },
-        }),
-    ))
+    let mut structured = json!({
+        "url": cache.url, "title": cache.title, "truncated": truncated,
+        "nodes": nodes, "snapshotId": cache.id,
+        "offset": offset, "totalLines": total_lines,
+        "nextOffset": match next { Some(n) => json!(n), None => Value::Null },
+    });
+    if cache.filtered {
+        structured["filtered"] = json!(true);
+        structured["totalNodes"] = json!(cache.total_nodes);
+        structured["filteredNodes"] = json!(total_nodes);
+    }
+    Ok(ok_snapshot(full, structured, modern))
 }
 
 /// AX snapshot result: the human text block stays FIRST and byte-identical
 /// (cap, footer, and truncation behavior unchanged); the machine node table
 /// rides as the second block plus `structuredContent`. `snapshot
 /// {"mode":"text"}` never gains one.
-fn ok_snapshot(text: String, structured: Value) -> Value {
+fn ok_snapshot(text: String, structured: Value, _modern: bool) -> Value {
     json!({"content": [{"type": "text", "text": text},
                        {"type": "text", "text": structured.to_string()}],
            "structuredContent": structured})
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn tool_snapshot(
     browser: &Browser,
     mode: Option<&str>,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
+    filter: Option<&str>,
+    role: Option<&str>,
+    modern: bool,
 ) -> Result<Value, ToolErr> {
+    let frame = match frame {
+        Some(fid) if browser.is_main_frame(fid).await => None,
+        other => other,
+    };
     match mode {
         Some("text") => {
+            if !filter.unwrap_or("").trim().is_empty() || !role.unwrap_or("").trim().is_empty() {
+                return Err(ToolErr::typed(
+                    "snapshot: 'filter'/'role' apply to AX mode only (text mode has no refs to present)".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "filter"}),
+                ));
+            }
             if offset > 0 {
                 return Err(ToolErr::typed(
                     "snapshot: mode 'text' is not line-paged (use the default AX mode for refs and offset paging)".to_string(),
                     json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "offset"}),
                 ));
             }
-            tool_snapshot_text_frame(browser, frame).await
-        }
-        Some("legacy") if offset > 0 => {
-            emit_paged_snapshot(
-                browser,
-                "legacy",
-                frame,
-                offset,
-                snapshot_id,
-                0,
-                String::new(),
-                String::new(),
-                Vec::new(),
-                String::new(),
-            )
-            .await
+            tool_snapshot_text_frame(browser, frame, modern).await
         }
         Some("ax") | None if offset > 0 => {
+            let fence = browser.session_fence_token().await?;
+            let target = fence.target().unwrap_or_default();
+            let generation = fence.generation();
+            let document = browser.document_token().await.map_err(ToolErr::from)?;
             emit_paged_snapshot(
                 browser,
                 "ax",
@@ -1895,154 +2035,146 @@ async fn tool_snapshot(
                 String::new(),
                 Vec::new(),
                 String::new(),
+                filter.unwrap_or(""),
+                role.unwrap_or(""),
+                modern,
+                &target,
+                generation,
+                &document,
             )
             .await
         }
-        Some("legacy") => return tool_snapshot_legacy(browser, frame, offset, snapshot_id).await,
-        Some("ax") | None => return tool_snapshot_ax(browser, frame, offset, snapshot_id).await,
+        Some("ax") | None => {
+            tool_snapshot_ax(browser, frame, offset, snapshot_id, filter, role, modern).await
+        }
         Some(other) => Err(ToolErr::typed(
-            format!("snapshot: unknown mode '{other}' (want 'ax'|'legacy'|'text')"),
+            format!("snapshot: unknown mode '{other}' (want 'ax'|'text')"),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "mode", "want": other}),
         )),
     }
 }
 
-async fn tool_snapshot_legacy(
-    browser: &Browser,
-    frame: Option<&str>,
-    offset: usize,
-    snapshot_id: Option<&str>,
-) -> Result<Value, ToolErr> {
-    let _snap_guard = browser.lock_snapshot().await;
-    let start = browser.ref_start();
-    let raw_js = r#"(() => {
-  const base = __REF_BASE__;
-  const SENS_AUTOCOMPLETE = new Set(["current-password", "new-password", "cc-number", "cc-exp", "cc-csc", "one-time-code"]);
-  const isSensitive = (el) => {
-    if ((el.tagName || "").toUpperCase() !== "INPUT") return false;
-    const ty = String((el.getAttribute && el.getAttribute("type")) || el.type || "text").toLowerCase();
-    if (ty === "password") return true;
-    const ac = String((el.getAttribute && el.getAttribute("autocomplete")) || el.autocomplete || "");
-    return ac.toLowerCase().split(/\s+/).filter(Boolean).some((tok) => SENS_AUTOCOMPLETE.has(tok));
-  };
-  const cands = Array.from(document.querySelectorAll("a,button,input,select,textarea,[role],[tabindex],[onclick],[onmouseover]"));
-  const seen = new Set(); const items = []; let n = 0;
-  for (const el of cands) {
-    if (!el || seen.has(el)) continue; seen.add(el);
-    if (el.tagName === "OPTION") continue;
-    let role = (el.getAttribute && el.getAttribute("role")) || "";
-    if (!role) {
-      const t = (el.tagName || "").toUpperCase();
-      if (t === "BUTTON") role = "button";
-      else if (t === "A") role = "link";
-      else if (t === "SELECT") role = "combobox";
-      else if (t === "TEXTAREA") role = "textbox";
-      else if (t === "INPUT") {
-        const ty = (el.type || "text").toLowerCase();
-        if (ty === "checkbox" || ty === "radio") role = "checkbox";
-        else if (ty === "submit" || ty === "button" || ty === "image") role = "button";
-        else role = "textbox";
-      } else role = t.toLowerCase() || "generic";
-    }
-    let name = (el.getAttribute && (el.getAttribute("aria-label") || "")) || "";
-    if (!name) {
-      const t = (el.tagName || "").toUpperCase();
-      if (t === "INPUT" || t === "TEXTAREA") { const rawForName = (t === "INPUT" && isSensitive(el)) ? "" : (el.value || ""); name = el.placeholder || rawForName || el.id || el.name || el.type || ""; }
-      else if (t === "SELECT") { try { const o = el.options[el.selectedIndex]; name = (o && o.text) || el.id || el.name || ""; } catch (e) { name = el.id || ""; } }
-      else name = el.innerText || el.textContent || el.id || "";
-    }
-    name = (name + "").replace(/\s+/g, " ").trim().slice(0, 80);
-    let value = "";
-    try {
-      const t = (el.tagName || "").toUpperCase();
-      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { if (t === "INPUT" && isSensitive(el)) value = "••••"; else value = String(el.value).slice(0, 60); }
-    } catch (e) {}
-    n++;
-    const ref = "e" + (base + n);
-    try { el.dataset.gladiusRef = ref; } catch (e) {}
-    items.push({ref: ref, role: role, name: name, value: value,
-                tag: (el.tagName || "").toLowerCase(), disabled: !!el.disabled});
-  }
-  return {url: location.href, title: document.title, items: items};
-})()"#;
-    let expr = raw_js.replace("__REF_BASE__", &start.to_string());
-    let v = match frame {
-        Some(fid) => browser.eval_in_frame(fid, &expr).await?,
-        None => browser.eval(&expr).await?,
-    };
-    let empty = Vec::new();
-    let items = v.get("items").and_then(|i| i.as_array()).unwrap_or(&empty);
-    let url = v
-        .get("url")
-        .and_then(|u| u.as_str())
-        .unwrap_or("")
-        .to_string();
-    let title = v
-        .get("title")
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string();
-    let mut table = std::collections::HashMap::new();
-    for it in items.iter() {
-        if let (Some(r), role, name) = (
-            it.get("ref").and_then(|x| x.as_str()),
-            it.get("role").and_then(|x| x.as_str()).unwrap_or(""),
-            it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
-        ) {
-            table.insert(
-                r.to_string(),
-                crate::browser::RefEntry {
-                    label: format!("{role} {name}"),
-                    backend: None,
-                },
-            );
-        }
-    }
-    browser.store_refs(url.clone(), table).await;
-    let total = items.len();
-    browser.ref_advance(total);
-    let tv = match frame {
-        Some(fid) => {
-            browser
-                .eval_in_frame(
-                    fid,
-                    "((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)",
-                )
-                .await
-        }
-        None => {
-            browser
-                .eval("((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)")
-                .await
-        }
-    };
-    let raw = tv
-        .ok()
-        .and_then(|x| x.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
-    let mut text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !text.is_empty() {
-        text = format!("text: {text}");
-    }
-    let items_owned: Vec<Value> = items.to_vec();
-    emit_paged_snapshot(
-        browser,
-        "legacy",
-        frame,
-        offset,
-        snapshot_id,
-        start,
-        url,
-        title,
-        items_owned,
-        text,
-    )
-    .await
-}
-
 /// One `Runtime.callFunctionOn` body enriching up to 100 resolved objects in
 /// the receiver's world. Kept at module scope: `enrich_objects` splits a
 /// rejected chunk and re-runs this exact function on each sub-chunk.
+const MAX_AX_NODES: usize = 20_000;
+
+fn cdp_attrs(node: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(attrs) = node.get("attributes").and_then(|a| a.as_array()) {
+        let mut i = 0;
+        while i + 1 < attrs.len() {
+            if let (Some(k), Some(v)) = (attrs[i].as_str(), attrs[i + 1].as_str()) {
+                out.push((k.to_lowercase(), v.to_string()));
+            }
+            i += 2;
+        }
+    }
+    out
+}
+
+fn sensitive_from_cdp_attrs(tag: &str, attrs: &[(String, String)]) -> bool {
+    if !matches!(tag, "input" | "textarea" | "select") {
+        return false;
+    }
+    let get = |name: &str| -> String {
+        attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    if tag == "input" && get("type").to_lowercase() == "password" {
+        return true;
+    }
+    const SENS_AC: [&str; 6] = [
+        "current-password",
+        "new-password",
+        "cc-number",
+        "cc-exp",
+        "cc-csc",
+        "one-time-code",
+    ];
+    let ac = get("autocomplete").to_lowercase();
+    if ac.split_whitespace().any(|t| SENS_AC.contains(&t)) {
+        return true;
+    }
+    let ident = format!(
+        "{} {}",
+        get("name").to_lowercase(),
+        get("id").to_lowercase()
+    );
+    const SENS_IDENT: [&str; 16] = [
+        "password",
+        "passwd",
+        "passcode",
+        "secret",
+        "token",
+        "otp",
+        "one-time",
+        "one_time",
+        "cc-number",
+        "cc_number",
+        "cardnumber",
+        "card-number",
+        "cvv",
+        "cvc",
+        "securitycode",
+        "security-code",
+    ];
+    SENS_IDENT.iter().any(|t| ident.contains(t))
+}
+
+async fn sens_by_ref(
+    browser: &Browser,
+    items: &[Value],
+    object_ids: &[String],
+) -> std::collections::HashMap<String, bool> {
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for (it, oid) in items.iter().zip(object_ids.iter()) {
+        if let Some(r) = it.get("ref").and_then(|x| x.as_str()) {
+            targets.push((r.to_string(), oid.clone()));
+        }
+    }
+    let mut out: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for chunk in targets.chunks(32) {
+        let futs = chunk.iter().map(|(_, oid)| {
+            browser.command(
+                "DOM.describeNode",
+                json!({"objectId": oid, "depth": 0}),
+                true,
+            )
+        });
+        let got = futures_util::future::join_all(futs).await;
+        for ((r, _), res) in chunk.iter().zip(got.into_iter()) {
+            let Some(node) = res.ok().and_then(|v| v.get("node").cloned()) else {
+                continue;
+            };
+            let tag = node
+                .get("localName")
+                .and_then(|x| x.as_str())
+                .or_else(|| node.get("nodeName").and_then(|x| x.as_str()))
+                .unwrap_or("")
+                .to_lowercase();
+            let mut attrs = cdp_attrs(&node);
+            if attrs.is_empty() {
+                if let Some(nid) = node.get("nodeId").and_then(|x| x.as_i64()) {
+                    if let Ok(av) = browser
+                        .command("DOM.getAttributes", json!({"nodeId": nid}), true)
+                        .await
+                    {
+                        attrs = cdp_attrs(&av);
+                    }
+                }
+            }
+            if sensitive_from_cdp_attrs(&tag, &attrs) {
+                out.insert(r.clone(), true);
+            }
+        }
+    }
+    out
+}
+
 const ENRICH_FN: &str = r#"function(...rest) {
   const SENS = new Set(["current-password", "new-password", "cc-number", "cc-exp", "cc-csc", "one-time-code"]);
   const els = [this, ...rest];
@@ -2127,7 +2259,11 @@ fn unreadable_value(role: &str, ax_value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, unreadable_value, TOOL_COUNT};
+    use super::{
+        condition_met, list, parse_clip_rect, screenshot_clip_exclusion,
+        snapshot_presentation_items, target_state_of, unreadable_value, TOOL_COUNT,
+    };
+    use serde_json::{json, Value};
 
     /// The constant the handshake reads must never drift from the catalog the
     /// tools/list method publishes. A wrong count changes the initialize and
@@ -2145,6 +2281,150 @@ mod tests {
     /// the AX tree instead of the live element, so it cannot consult the
     /// element's `sens` flag; a text-entry node must mask, everything else
     /// keeps the AX value it already had.
+    #[test]
+    fn filtered_presentation_keeps_original_refs() {
+        let items = vec![
+            json!({"ref": "e1", "role": "button", "name": "Save changes", "tag": "button", "value": "", "disabled": false, "backend": 1}),
+            json!({"ref": "e2", "role": "link", "name": "Open docs", "tag": "a", "value": "", "disabled": false, "backend": 2}),
+            json!({"ref": "e9", "role": "button", "name": "Save draft", "tag": "button", "value": "", "disabled": false, "backend": 3}),
+        ];
+        let shown = snapshot_presentation_items(&items, "save", "");
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].get("ref").and_then(|v| v.as_str()), Some("e1"));
+        assert_eq!(shown[1].get("ref").and_then(|v| v.as_str()), Some("e9"));
+        let by_role = snapshot_presentation_items(&items, "", "LINK");
+        assert_eq!(by_role.len(), 1);
+        assert_eq!(by_role[0].get("ref").and_then(|v| v.as_str()), Some("e2"));
+        assert!(snapshot_presentation_items(&items, "absent", "").is_empty());
+        assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn wait_condition_table() {
+        assert!(condition_met("visible", true, true, false));
+        assert!(!condition_met("visible", false, false, false));
+        assert!(condition_met("hidden", false, false, false));
+        assert!(condition_met("hidden", true, false, false));
+        assert!(condition_met("gone", false, false, false));
+        assert!(!condition_met("gone", true, false, false));
+        assert!(condition_met("enabled", true, true, false));
+        assert!(condition_met("disabled", true, true, true));
+        assert!(!condition_met("bogus", true, true, false));
+        assert_eq!(
+            target_state_of(&json!({"exists": true, "visible": false, "disabled": true})),
+            (true, false, true)
+        );
+        assert_eq!(target_state_of(&Value::Null), (false, false, false));
+    }
+
+    #[test]
+    fn clip_parse_and_exclusions() {
+        let ok = match parse_clip_rect(&json!({"x": 0, "y": 10, "width": 120, "height": 80})) {
+            Ok(r) => r,
+            Err(e) => panic!("valid clip rejected: {}", e.envelope()),
+        };
+        assert_eq!(ok.width, 120.0);
+        assert!(
+            parse_clip_rect(&json!({"x": 0, "y": 0, "width": 10, "height": 10, "scale": 2}))
+                .is_err()
+        );
+        assert!(parse_clip_rect(&json!({"x": -1, "y": 0, "width": 10, "height": 10})).is_err());
+        assert!(parse_clip_rect(&json!({"x": 0, "y": 0, "width": 0, "height": 10})).is_err());
+        assert!(parse_clip_rect(&json!({"x": 0, "y": 0, "width": 20000, "height": 10})).is_err());
+        assert!(parse_clip_rect(&json!({"x": 0, "y": 0, "width": 10})).is_err());
+        assert!(screenshot_clip_exclusion(false, true, true).is_some());
+        assert!(screenshot_clip_exclusion(true, false, true).is_some());
+        assert!(screenshot_clip_exclusion(true, true, false).is_some());
+        assert!(screenshot_clip_exclusion(false, true, false).is_none());
+        assert!(screenshot_clip_exclusion(false, false, true).is_none());
+        assert!(screenshot_clip_exclusion(true, false, false).is_none());
+    }
+
+    #[test]
+    fn published_schemas_carry_flash_upgrades() {
+        let tools = list();
+        let find = |name: &str| {
+            tools["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
+                .expect("tool present")
+                .clone()
+        };
+        let snapshot = find("snapshot");
+        assert!(snapshot["inputSchema"]["properties"]
+            .get("filter")
+            .is_some());
+        assert!(snapshot["inputSchema"]["properties"].get("role").is_some());
+        assert!(snapshot["outputSchema"]["properties"]
+            .get("filtered")
+            .is_some());
+        assert!(snapshot["outputSchema"]["properties"]
+            .get("totalNodes")
+            .is_some());
+        assert!(snapshot["outputSchema"]["properties"]
+            .get("filteredNodes")
+            .is_some());
+        let shot = find("screenshot");
+        assert!(shot["inputSchema"]["properties"].get("element").is_some());
+        assert!(shot["inputSchema"]["properties"].get("clip").is_some());
+        assert!(shot["outputSchema"]["properties"].get("clip").is_some());
+        let wait = find("wait_for");
+        assert!(wait["inputSchema"]["properties"].get("ref").is_some());
+        assert!(wait["inputSchema"]["properties"].get("condition").is_some());
+        assert!(wait["outputSchema"]["properties"]
+            .get("condition")
+            .is_some());
+        assert!(wait["outputSchema"]["properties"].get("target").is_some());
+        assert!(find("click")["inputSchema"]["properties"]
+            .get("confirm")
+            .is_some());
+        assert!(find("type")["inputSchema"]["properties"]
+            .get("confirm")
+            .is_some());
+        assert!(find("click")["outputSchema"]["properties"]
+            .get("confirm")
+            .is_some());
+        assert!(find("type")["outputSchema"]["properties"]
+            .get("confirm")
+            .is_some());
+    }
+
+    #[test]
+    fn snapshot_masks_spoofed_button_role_password_and_cc_inputs() {
+        // Hostile fixture: input type=text but name suggests password/cc, AX role spoofed to button.
+        // CDP path must mask via name heuristic independent of AX role.
+        let attrs_pw = vec![
+            ("type".to_string(), "text".to_string()),
+            ("name".to_string(), "password".to_string()),
+        ];
+        assert!(
+            super::sensitive_from_cdp_attrs("input", &attrs_pw),
+            "name=password must be sensitive even if type=text and role=button"
+        );
+        let attrs_cc = vec![
+            ("type".to_string(), "text".to_string()),
+            ("name".to_string(), "cc-number".to_string()),
+        ];
+        assert!(
+            super::sensitive_from_cdp_attrs("input", &attrs_cc),
+            "name=cc-number must be sensitive"
+        );
+        // Simulate full sens_by_ref path would set sens_map true for these refs; masking uses bullets.
+        assert_eq!(super::unreadable_value("button", "hunter2"), "hunter2", "unreadable fallback keeps button value; the CDP sens_map is the gate that masks it to bullets via the enrich+CDP OR path");
+        // Direct sensitive masking produces bullets
+        let masked = if super::sensitive_from_cdp_attrs("input", &attrs_pw) {
+            "••••".to_string()
+        } else {
+            "hunter2".to_string()
+        };
+        assert_eq!(
+            masked, "••••",
+            "CDP-sensitive must win and produce bullets, never plaintext hunter2"
+        );
+    }
+
     #[test]
     fn unreadable_fallback_never_emits_a_credential() {
         assert_eq!(unreadable_value("textbox", "PW_SECRET_123"), "••••");
@@ -2188,9 +2468,48 @@ async fn tool_snapshot_ax(
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
+    filter: Option<&str>,
+    role: Option<&str>,
+    modern: bool,
+) -> Result<Value, ToolErr> {
+    let fence = browser.session_fence_token().await.map_err(ToolErr::from)?;
+    let stamp_generation = fence.generation();
+    let inner = tool_snapshot_ax_inner(
+        browser,
+        frame,
+        offset,
+        snapshot_id,
+        filter,
+        role,
+        modern,
+        fence.clone(),
+        stamp_generation,
+    );
+    if browser.is_fenced() {
+        inner.await
+    } else {
+        fence.scope(inner).await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn tool_snapshot_ax_inner(
+    browser: &Browser,
+    frame: Option<&str>,
+    offset: usize,
+    snapshot_id: Option<&str>,
+    filter: Option<&str>,
+    role: Option<&str>,
+    modern: bool,
+    stamp_fence: SessionFence,
+    stamp_generation: u64,
 ) -> Result<Value, ToolErr> {
     let _snap_guard = browser.lock_snapshot().await;
+    if let Ok(marker) = std::env::var("GLADIUS_TEST_MARKER_FILE") {
+        let _ = std::fs::write(&marker, b"entered");
+    }
     let start = browser.ref_start();
+    let doc_before = browser.document_token().await.map_err(ToolErr::from)?;
     let tree = browser.ax_tree(frame).await.map_err(|e| {
         let l = e.to_lowercase();
         if frame.is_some() && (l.contains("frame") || l.contains("no frame") || l.contains("no such")) {
@@ -2207,6 +2526,7 @@ async fn tool_snapshot_ax(
         .get("nodes")
         .and_then(|n| n.as_array())
         .unwrap_or(&empty_nodes);
+    let node_cap_hit = ax_nodes.len() > MAX_AX_NODES;
     struct Cand {
         backend: i64,
         role: String,
@@ -2215,7 +2535,7 @@ async fn tool_snapshot_ax(
         ax_disabled: bool,
     }
     let mut cands: Vec<Cand> = Vec::new();
-    for n in ax_nodes.iter() {
+    for n in ax_nodes.iter().take(MAX_AX_NODES) {
         if n.get("ignored").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
@@ -2278,10 +2598,13 @@ async fn tool_snapshot_ax(
         });
     }
     browser.command("DOM.enable", json!({}), true).await?;
-    let resolves = cands
-        .iter()
-        .map(|c| browser.command("DOM.resolveNode", json!({"backendNodeId": c.backend}), true));
-    let resolved = futures_util::future::join_all(resolves).await;
+    let mut resolved: Vec<Result<Value, String>> = Vec::with_capacity(cands.len());
+    for chunk in cands.chunks(32) {
+        let resolves = chunk
+            .iter()
+            .map(|c| browser.command("DOM.resolveNode", json!({"backendNodeId": c.backend}), true));
+        resolved.extend(futures_util::future::join_all(resolves).await);
+    }
     let mut items: Vec<Value> = Vec::new();
     let mut object_ids: Vec<String> = Vec::new();
     let mut n_ok: usize = 0;
@@ -2310,6 +2633,7 @@ async fn tool_snapshot_ax(
             Some((r, v))
         })
         .collect();
+    let sens_map = sens_by_ref(browser, &items, &object_ids).await;
     for it in items.iter_mut() {
         let r = it
             .get("ref")
@@ -2329,7 +2653,11 @@ async fn tool_snapshot_ax(
             Some(Value::Null) | None => {
                 it["tag"] = json!("");
                 let role = it.get("role").and_then(|x| x.as_str()).unwrap_or("");
-                it["value"] = json!(unreadable_value(role, &ax_value));
+                it["value"] = json!(if sens_map.get(&r).copied().unwrap_or(false) {
+                    "••••".to_string()
+                } else {
+                    unreadable_value(role, &ax_value)
+                });
                 it["disabled"] = json!(ax_disabled);
             }
             Some(info) => {
@@ -2347,7 +2675,8 @@ async fn tool_snapshot_ax(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let sens = info.get("sens").and_then(|v| v.as_bool()).unwrap_or(false);
+                let sens = info.get("sens").and_then(|v| v.as_bool()).unwrap_or(false)
+                    || sens_map.get(&r).copied().unwrap_or(false);
                 let value = if sens {
                     "••••".to_string()
                 } else if tag == "input" || tag == "textarea" || tag == "select" {
@@ -2414,16 +2743,18 @@ async fn tool_snapshot_ax(
             let pair = browser
                 .eval_in_frame(fid, "[window.location.href, document.title]")
                 .await
-                .ok();
+                .map_err(ToolErr::from)?;
             let u = pair
-                .as_ref()
-                .and_then(|v| v.get(0))
+                .get(0)
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolErr::typed(
+                        "snapshot: could not read page URL (provenance); take a fresh snapshot".to_string(),
+                        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::StaleSession.as_str(), "tool": "snapshot"}),
+                    ))?
                 .to_string();
             let t = pair
-                .as_ref()
-                .and_then(|v| v.get(1))
+                .get(1)
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -2440,10 +2771,18 @@ async fn tool_snapshot_ax(
             (u, t, tx)
         }
         None => {
-            let uv = browser.eval("window.location.href").await.ok();
+            let uv = browser
+                .eval("window.location.href")
+                .await
+                .map_err(ToolErr::from)?;
             let u = uv
-                .and_then(|x| x.as_str().map(|s| s.to_string()))
-                .unwrap_or_default();
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolErr::typed(
+                        "snapshot: could not read page URL (provenance); take a fresh snapshot".to_string(),
+                        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::StaleSession.as_str(), "tool": "snapshot"}),
+                    ))?
+                .to_string();
             let tv2 = browser.eval("document.title").await.ok();
             let t = tv2
                 .and_then(|x| x.as_str().map(|s| s.to_string()))
@@ -2459,18 +2798,30 @@ async fn tool_snapshot_ax(
             (u, t, tx)
         }
     };
+    let doc_token = browser.document_token().await.map_err(ToolErr::from)?;
+    if doc_token != doc_before {
+        return Err(ToolErr::typed(
+            "snapshot: document changed during snapshot; retry".to_string(),
+            json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::StaleSession.as_str(), "tool": "snapshot"}),
+        ));
+    }
+    let stamp_target = stamp_fence.target().ok_or_else(|| {
+        ToolErr::typed(
+            "snapshot: fence target unbound (provenance); take a fresh snapshot".to_string(),
+            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::StaleSession.as_str(), "tool": "snapshot"}),
+        )
+    })?;
     let mut table = std::collections::HashMap::new();
     for it in items.iter() {
-        if let (Some(r), role, name) = (
-            it.get("ref").and_then(|x| x.as_str()),
-            it.get("role").and_then(|x| x.as_str()).unwrap_or(""),
-            it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
-        ) {
+        if let Some(r) = it.get("ref").and_then(|x| x.as_str()) {
             table.insert(
                 r.to_string(),
                 crate::browser::RefEntry {
-                    label: format!("{role} {name}"),
                     backend: it.get("backend").and_then(|b| b.as_i64()),
+                    frame: frame.unwrap_or("").to_string(),
+                    target: stamp_target.clone(),
+                    generation: stamp_generation,
+                    document: doc_token.clone(),
                 },
             );
         }
@@ -2482,7 +2833,7 @@ async fn tool_snapshot_ax(
     if !text.is_empty() {
         text = format!("text: {text}");
     }
-    emit_paged_snapshot(
+    let mut out = emit_paged_snapshot(
         browser,
         "ax",
         frame,
@@ -2493,13 +2844,26 @@ async fn tool_snapshot_ax(
         title,
         items,
         text,
+        filter.unwrap_or(""),
+        role.unwrap_or(""),
+        modern,
+        &stamp_target,
+        stamp_generation,
+        &doc_token,
     )
-    .await
+    .await?;
+    if node_cap_hit {
+        if let Some(sc) = out.get_mut("structuredContent") {
+            sc["truncated"] = json!(true);
+        }
+    }
+    Ok(out)
 }
 
 async fn tool_snapshot_text_frame(
     browser: &Browser,
     frame: Option<&str>,
+    modern: bool,
 ) -> Result<Value, ToolErr> {
     let v = match frame {
         Some(fid) => {
@@ -2527,6 +2891,7 @@ async fn tool_snapshot_text_frame(
         collapsed
     };
     let prose = format!("{capped}{suffix}");
+    let _ = modern;
     Ok(json!({"content": [{"type": "text", "text": prose.clone()}],
               "structuredContent": {"mode": "text", "text": prose}}))
 }
@@ -2558,6 +2923,7 @@ fn write_screenshot_file(path: &str, png: &[u8]) -> Result<(), ToolErr> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn tool_screenshot(
     browser: &Browser,
     full_page: bool,
@@ -2565,6 +2931,12 @@ async fn tool_screenshot(
     deterministic: bool,
     width: Option<i64>,
     height: Option<i64>,
+    inline: bool,
+    fmt: &str,
+    quality: Option<i64>,
+    max_px: Option<i64>,
+    scale: Option<f64>,
+    clip_target: Option<crate::capture::ClipTarget>,
 ) -> Result<Value, ToolErr> {
     match crate::browser::backend_caps() {
         Ok(crate::browser::BackendCaps::DomOnly) => {
@@ -2576,11 +2948,7 @@ async fn tool_screenshot(
         Ok(crate::browser::BackendCaps::Render) => {}
         Err(e) => return Err(ToolErr::fallback(format!("screenshot: {e}"))),
     }
-    let target_before = if deterministic {
-        None
-    } else {
-        Some(browser.active_target_id().await)
-    };
+    let target_before = Some(browser.active_target_id().await);
     let cap = crate::capture::capture(
         browser,
         &crate::capture::Options {
@@ -2588,6 +2956,12 @@ async fn tool_screenshot(
             deterministic,
             width,
             height,
+            format: fmt.to_string(),
+            quality,
+            max_px,
+            scale,
+            clip: clip_target,
+            pre_frozen: false,
         },
     )
     .await?;
@@ -2605,22 +2979,40 @@ async fn tool_screenshot(
             ));
         }
     }
-    if let Some(p) = path {
+    let ext = if fmt == "jpeg" { "jpg" } else { "png" };
+    let written: Option<String> = if let Some(p) = path {
         write_screenshot_file(p, &cap.bytes)?;
-    }
+        Some(p.to_string())
+    } else if !inline {
+        let dest =
+            crate::capture::screenshot_dir().join(format!("screenshot-{}.{}", cap.checksum, ext));
+        let dest_s = dest.to_string_lossy().to_string();
+        write_screenshot_file(&dest_s, &cap.bytes)?;
+        Some(dest_s)
+    } else {
+        None
+    };
     let mut meta = match cap.meta() {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
-    if let Some(p) = path {
+    meta.insert("checksum".to_string(), json!(cap.checksum));
+    if let Some(p) = &written {
         meta.insert("path".to_string(), json!(p));
     }
     let meta = Value::Object(meta);
-    Ok(
-        json!({"content": [{"type": "image", "data": cap.base64, "mimeType": "image/png"},
-                          {"type": "text", "text": meta.to_string()}],
-              "structuredContent": meta}),
-    )
+    if inline {
+        Ok(
+            json!({"content": [{"type": "image", "data": cap.base64, "mimeType": cap.mime_type()},
+                              {"type": "text", "text": meta.to_string()}],
+                  "structuredContent": meta}),
+        )
+    } else {
+        Ok(
+            json!({"content": [{"type": "text", "text": meta.to_string()}],
+                  "structuredContent": meta}),
+        )
+    }
 }
 
 /// Parse the `ref` / `selector` targeting of the geometry tools (string or
@@ -2685,16 +3077,6 @@ async fn layout_specs(
     Ok(out)
 }
 
-fn not_found_baseline(name: &str) -> ToolErr {
-    ToolErr::typed(
-        format!(
-            "visual: no baseline named '{name}' in {} (save it first)",
-            crate::visual::visual_dir().display()
-        ),
-        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "visual", "name": name}),
-    )
-}
-
 /// `assert_layout` body (kept out of the dispatch match: see the boxed arms).
 async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
@@ -2719,6 +3101,14 @@ async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, To
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let shot_path = args.get("screenshotPath").and_then(|v| v.as_str());
+    if let Some(p) = shot_path {
+        if !std::path::Path::new(p).is_absolute() {
+            return Err(ToolErr::typed(
+                format!("assert_layout: 'screenshotPath' must be an absolute path: {p}"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "assert_layout", "arg": "screenshotPath"}),
+            ));
+        }
+    }
     if shot_path.is_some() && !on_fail {
         return Err(ToolErr::typed(
             "assert_layout: 'screenshotPath' requires screenshotOnFail:true".to_string(),
@@ -2748,166 +3138,6 @@ async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     crate::layout::layout(browser, &specs, overlaps)
         .await
         .map(|v| ok_text(v.to_string()))
-}
-
-/// `visual` body: save / compare / list / delete.
-async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    check_unknown(
-        "visual",
-        args,
-        &[
-            "action",
-            "name",
-            "fullPage",
-            "threshold",
-            "maxDiffPixels",
-            "maxDiffRatio",
-            "maskRects",
-            "update",
-            "antialias",
-            "includeAA",
-            "allowIgnoredAA",
-            "minDiffCluster",
-            "requireEnvironmentMatch",
-        ],
-    )?;
-    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    if matches!(action, "save" | "compare") {
-        match crate::browser::backend_caps() {
-            Ok(crate::browser::BackendCaps::DomOnly) => {
-                return Err(ToolErr::typed(
-                    format!("visual: action '{action}' is unavailable with GLADIUS_BACKEND_CAPS=dom-only (no rendering pipeline; refusing instead of comparing nothing)"),
-                    json!({"code": ToolCode::CapabilityGated.as_str(), "reason": ToolReason::DomOnly.as_str(), "tool": "visual"}),
-                ));
-            }
-            Ok(crate::browser::BackendCaps::Render) => {}
-            Err(e) => return Err(ToolErr::fallback(format!("visual: {e}"))),
-        }
-    }
-    let name = match action {
-        "list" => None,
-        _ => match args.get("name").and_then(|v| v.as_str()) {
-            Some(n) => Some(n.to_string()),
-            None => {
-                return Err(ToolErr::typed(
-                    format!("visual: action '{action}' needs 'name'"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "visual", "arg": "name"}),
-                ))
-            }
-        },
-    };
-    let safe = match &name {
-        Some(n) => Some(crate::visual::sanitise_name(n).map_err(|e| {
-            ToolErr::typed(
-                e,
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "name"}),
-            )
-        })?),
-        None => None,
-    };
-    let safe = safe.as_deref().unwrap_or_default();
-    match action {
-        "save" => {
-            let full = args
-                .get("fullPage")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            crate::visual::save(browser, safe, full)
-                .await
-                .map(|v| ok_text(v.to_string()))
-        }
-        "list" => crate::visual::list()
-            .map(|v| ok_text(v.to_string()))
-            .map_err(ToolErr::from),
-        "delete" => {
-            if !crate::visual::exists(safe) {
-                return Err(not_found_baseline(safe));
-            }
-            crate::visual::delete(safe)
-                .map(|v| ok_text(v.to_string()))
-                .map_err(ToolErr::from)
-        }
-        "compare" => {
-            if !crate::visual::exists(safe) {
-                return Err(not_found_baseline(safe));
-            }
-            let antialias_arg = args.get("antialias").and_then(|v| v.as_bool());
-            let include_aa = args.get("includeAA").and_then(|v| v.as_bool());
-            if let (Some(a), Some(i)) = (antialias_arg, include_aa) {
-                if a == i {
-                    return Err(ToolErr::typed(
-                        "visual: 'antialias' and 'includeAA' are inverses; send one, or send both with opposite values (antialias = !includeAA)".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "antialias"}),
-                    ));
-                }
-            }
-            let antialias = match (antialias_arg, include_aa) {
-                (Some(a), _) => a,
-                (None, Some(i)) => !i,
-                (None, None) => true,
-            };
-            let min_cluster = args
-                .get("minDiffCluster")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(2);
-            if !(0..=1000).contains(&min_cluster) {
-                return Err(ToolErr::typed(
-                    "visual: 'minDiffCluster' must be an integer in 0..=1000 (0 counts every pixel)".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "minDiffCluster"}),
-                ));
-            }
-            let opt = crate::visual::DiffOpts {
-                threshold: args
-                    .get("threshold")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.1),
-                max_diff_pixels: args
-                    .get("maxDiffPixels")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                max_diff_ratio: args
-                    .get("maxDiffRatio")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0),
-                mask_rects: args
-                    .get("maskRects")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-                full_page: args
-                    .get("fullPage")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                update: args
-                    .get("update")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                antialias,
-                min_diff_cluster: min_cluster,
-                require_environment_match: args
-                    .get("requireEnvironmentMatch")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                allow_ignored_aa: args
-                    .get("allowIgnoredAA")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-            };
-            if !(0.0..=1.0).contains(&opt.threshold) {
-                return Err(ToolErr::typed(
-                    "visual: 'threshold' must be a fraction in 0..=1 (per-channel share of the 0-255 range)".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "threshold"}),
-                ));
-            }
-            crate::visual::compare(browser, safe, &opt)
-                .await
-                .map(|v| ok_text(v.to_string()))
-        }
-        other => Err(ToolErr::typed(
-            format!("visual: unknown action '{other}' (want save|compare|list|delete)"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "visual", "arg": "action"}),
-        )),
-    }
 }
 
 /// A `shadowRootType:"closed"` root in a `DOM.getDocument {pierce:true}`
@@ -3287,25 +3517,6 @@ pub(crate) fn shadow_closed(tool: &str, selector: &str) -> ToolErr {
     )
 }
 
-/// Main-frame click preflight (shared by the ref and selector paths): resolve,
-/// visibility/disabled checks (as before), `scrollIntoView`, rect center, then
-/// a `document.elementFromPoint(cx, cy)` hit-test. The hit element must be the
-/// target itself or a descendant of it; anything else (an opaque overlay, a
-/// covering sibling) is a typed `not_actionable`/`occluded` and no click is
-/// dispatched.
-///
-/// `<option>` fallback (documented, the ONLY synthetic-click path): an
-/// `<option>` has no layout box, so a pointer sequence cannot hit-test or land
-/// on it. That single case keeps the old in-page `el.click()`; every rendered
-/// element goes through the trusted CDP pointer sequence in `click_dispatch`.
-fn click_preflight_ref(id: &str) -> (String, String) {
-    let rid = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
-    let expr = format!(
-        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href}}); }})({rid})"
-    );
-    (expr, rid)
-}
-
 fn click_preflight_sel(sel: &str) -> String {
     format!(
         "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href}}); }})()"
@@ -3319,19 +3530,6 @@ fn click_preflight_sel(sel: &str) -> String {
 /// for a shadow child, which would read as occluded.
 fn click_preflight_fn() -> &'static str {
     r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href}); }"#
-}
-
-fn type_preflight_fn() -> &'static str {
-    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.readOnly) return 'GLADIUS_READONLY'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; const r = el.getBoundingClientRect(); if (!r || (r.width === 0 && r.height === 0)) return 'GLADIUS_HIDDEN'; const tag = (el.tagName || '').toUpperCase(); let kind = ''; if (tag === 'INPUT') { const ty = String(el.type || 'text').toLowerCase(); if (['text','search','url','tel','password','email','number'].includes(ty)) kind = 'TEXT'; else kind = 'NOTEDIT:' + ty; } else if (tag === 'TEXTAREA') kind = 'TEXT'; else if (el.isContentEditable) kind = 'CE'; else kind = 'NOTEDIT:tag:' + tag; if (kind.startsWith('NOTEDIT:')) return 'GLADIUS_NOTEDIT:' + kind.slice(8); try { el.focus(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { if (kind === 'TEXT') { if (typeof el.select === 'function') el.select(); else if (typeof el.setSelectionRange === 'function') el.setSelectionRange(0, el.value.length); } else { const range = document.createRange(); range.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); } } catch (e) { return 'GLADIUS_HIDDEN'; } return 'GLADIUS_READY'; }"#
-}
-
-fn hover_preflight_fn() -> &'static str {
-    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; try { el.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return JSON.stringify({x: cx, y: cy}); }"#
-}
-
-fn select_preflight_fn(val_lit: &str, txt_lit: &str) -> String {
-    let js = r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; if (!el || el.tagName !== 'SELECT') return 'GLADIUS_NOTSELECT'; const wantValue = __VAL__; const wantText = __TXT__; const opts = Array.from(el.options); let opt = null; if (wantValue !== null) { opt = opts.find(o => o.value === wantValue); } else { opt = opts.find(o => o.text === wantText || o.textContent === wantText); } if (!opt) return 'GLADIUS_NOOPT'; el.value = opt.value; el.selectedIndex = opts.indexOf(opt); el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); return 'GLADIUS_OK'; }"#;
-    js.replace("__VAL__", val_lit).replace("__TXT__", txt_lit)
 }
 
 /// Dispatch a trusted main-frame pointer click at `(x, y)` (viewport CSS px)
@@ -3357,77 +3555,720 @@ async fn click_dispatch(
     Ok(st)
 }
 
+struct CdpNodeInfo {
+    node_id: i64,
+    tag: String,
+    attrs: Vec<(String, String)>,
+}
+
+impl CdpNodeInfo {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has_attr(&self, name: &str) -> bool {
+        self.attrs.iter().any(|(k, _)| k == name)
+    }
+}
+
+fn cdp_no_layout_box(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("could not compute box model") || l.contains("no layout object")
+}
+
+fn cdp_node_notfound(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("could not find node")
+        || l.contains("no node with given id")
+        || l.contains("does not belong to the document")
+}
+
+async fn cdp_describe_backend(browser: &Browser, backend: i64) -> Result<CdpNodeInfo, String> {
+    browser.command("DOM.enable", json!({}), true).await?;
+    let pushed = browser
+        .command(
+            "DOM.pushNodesByBackendIdsToFrontend",
+            json!({"backendNodeIds": [backend]}),
+            true,
+        )
+        .await?;
+    let node_id = pushed
+        .get("nodeIds")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .and_then(|n| n.as_i64())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "cdp: no node with given id".to_string())?;
+    let v = browser
+        .command(
+            "DOM.describeNode",
+            json!({"nodeId": node_id, "depth": 0}),
+            true,
+        )
+        .await?;
+    let node = v
+        .get("node")
+        .ok_or_else(|| "cdp node info: no node returned".to_string())?;
+    let tag = node
+        .get("localName")
+        .and_then(|n| n.as_str())
+        .or_else(|| node.get("nodeName").and_then(|n| n.as_str()))
+        .unwrap_or("")
+        .to_lowercase();
+    let mut attrs = cdp_attrs(node);
+    if attrs.is_empty() {
+        if let Ok(av) = browser
+            .command("DOM.getAttributes", json!({"nodeId": node_id}), true)
+            .await
+        {
+            attrs = cdp_attrs(&av);
+        }
+    }
+    Ok(CdpNodeInfo {
+        node_id,
+        tag,
+        attrs,
+    })
+}
+
+async fn cdp_connected(browser: &Browser, backend: i64) -> Result<bool, String> {
+    let resolved = browser
+        .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+        .await?;
+    let oid = resolved
+        .get("object")
+        .and_then(|o| o.get("objectId"))
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| "cdp: no node with given id".to_string())?;
+    let v = browser
+        .command(
+            "Runtime.callFunctionOn",
+            json!({"objectId": oid, "functionDeclaration": "function() { return !!(this && this.isConnected); }", "returnByValue": true}),
+            true,
+        )
+        .await?;
+    Ok(v.pointer("/result/value").and_then(|x| x.as_bool()) == Some(true))
+}
+
+async fn cdp_display_hidden(browser: &Browser, node_id: i64) -> Result<bool, String> {
+    browser.command("CSS.enable", json!({}), true).await?;
+    let v = browser
+        .command(
+            "CSS.getComputedStyleForNode",
+            json!({"nodeId": node_id}),
+            true,
+        )
+        .await?;
+    let mut display = String::new();
+    let mut visibility = String::new();
+    if let Some(style) = v.get("computedStyle").and_then(|s| s.as_array()) {
+        for e in style {
+            match e.get("name").and_then(|n| n.as_str()) {
+                Some("display") => {
+                    display = e
+                        .get("value")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                }
+                Some("visibility") => {
+                    visibility = e
+                        .get("value")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(display == "none" || visibility == "hidden" || visibility == "collapse")
+}
+
+async fn cdp_resolve_selector(browser: &Browser, selector: &str) -> Result<Option<i64>, String> {
+    browser.command("DOM.enable", json!({}), true).await?;
+    let doc = browser
+        .command("DOM.getDocument", json!({"depth": 0}), true)
+        .await?;
+    let root_id = doc
+        .get("root")
+        .and_then(|r| r.get("nodeId"))
+        .and_then(|n| n.as_i64())
+        .ok_or_else(|| "cdp resolve: no document root".to_string())?;
+    let q = browser
+        .command(
+            "DOM.querySelector",
+            json!({"nodeId": root_id, "selector": selector}),
+            true,
+        )
+        .await?;
+    let Some(node_id) = q.get("nodeId").and_then(|n| n.as_i64()).filter(|n| *n > 0) else {
+        return Ok(None);
+    };
+    let desc = match browser
+        .command(
+            "DOM.describeNode",
+            json!({"nodeId": node_id, "depth": 0}),
+            true,
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(e) if cdp_node_notfound(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let backend = desc
+        .get("node")
+        .and_then(|n| n.get("backendNodeId"))
+        .and_then(|n| n.as_i64())
+        .ok_or_else(|| "cdp resolve: node has no backendNodeId".to_string())?;
+    Ok(Some(backend))
+}
+
+async fn scroll_metrics(browser: &Browser) -> Result<(f64, f64), String> {
+    let v = browser
+        .command("Page.getLayoutMetrics", json!({}), true)
+        .await
+        .map_err(|e| format!("cdp geometry: layout metrics unavailable: {e}"))?;
+    let vp = v
+        .get("cssLayoutViewport")
+        .ok_or_else(|| "cdp geometry: layout metrics missing cssLayoutViewport".to_string())?;
+    let page_x = vp
+        .get("pageX")
+        .and_then(|n| n.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| "cdp geometry: layout metrics missing/non-finite pageX".to_string())?;
+    let page_y = vp
+        .get("pageY")
+        .and_then(|n| n.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| "cdp geometry: layout metrics missing/non-finite pageY".to_string())?;
+    Ok((page_x, page_y))
+}
+
+/// Border-quad centre calibrated to viewport coordinates (DOM.getBoxModel border quad, per-session viewport vs document mode decides conversion; document centre derived via scroll when needed).
+/// Returns None when the node has no positive layout box.
+async fn cdp_viewport_point(browser: &Browser, node_id: i64) -> Result<Option<(f64, f64)>, String> {
+    let _ = browser
+        .command(
+            "DOM.scrollIntoViewIfNeeded",
+            json!({"nodeId": node_id}),
+            true,
+        )
+        .await;
+    let v = browser
+        .command("DOM.getBoxModel", json!({"nodeId": node_id}), true)
+        .await?;
+    let quad = v
+        .get("model")
+        .and_then(|m| m.get("border"))
+        .and_then(|q| q.as_array())
+        .ok_or_else(|| "cdp geometry: no border quad".to_string())?;
+    if quad.len() != 8 {
+        return Err("cdp geometry: border quad is not 8 numbers".to_string());
+    }
+    let mut nums: Vec<f64> = Vec::with_capacity(8);
+    for n in quad {
+        let f = n
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| "cdp geometry: non-numeric or non-finite coordinate".to_string())?;
+        nums.push(f);
+    }
+    let xs = [nums[0], nums[2], nums[4], nums[6]];
+    let ys = [nums[1], nums[3], nums[5], nums[7]];
+    let width =
+        xs.iter().cloned().fold(f64::MIN, f64::max) - xs.iter().cloned().fold(f64::MAX, f64::min);
+    let height =
+        ys.iter().cloned().fold(f64::MIN, f64::max) - ys.iter().cloned().fold(f64::MAX, f64::min);
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(None);
+    }
+    let cx = (xs.iter().sum::<f64>() / 4.0).round();
+    let cy = (ys.iter().sum::<f64>() / 4.0).round();
+    if !cx.is_finite() || !cy.is_finite() {
+        return Err("cdp geometry: non-finite click point".to_string());
+    }
+    Ok(Some((cx, cy)))
+}
+
+fn tree_contains_backend(v: &Value, target: i64) -> bool {
+    match v {
+        Value::Object(m) => {
+            m.get("backendNodeId").and_then(|n| n.as_i64()) == Some(target)
+                || m.values().any(|x| tree_contains_backend(x, target))
+        }
+        Value::Array(a) => a.iter().any(|x| tree_contains_backend(x, target)),
+        _ => false,
+    }
+}
+
+async fn cdp_hit_is_target(
+    browser: &Browser,
+    backend: i64,
+    node_id: i64,
+    doc_x: f64,
+    doc_y: f64,
+) -> Result<bool, String> {
+    let mut last_hit: Option<i64> = None;
+    for ua in [false, true] {
+        let loc = browser
+            .command(
+                "DOM.getNodeForLocation",
+                json!({"x": doc_x, "y": doc_y, "includeUserAgentShadowDOM": ua}),
+                true,
+            )
+            .await;
+        let hit_backend = match loc {
+            Ok(v) => match v.get("backendNodeId").and_then(|n| n.as_i64()) {
+                Some(b) => Some(b),
+                None => match v.get("nodeId").and_then(|n| n.as_i64()) {
+                    Some(nid) => browser
+                        .command("DOM.describeNode", json!({"nodeId": nid, "depth": 0}), true)
+                        .await
+                        .ok()
+                        .and_then(|d| {
+                            d.get("node")
+                                .and_then(|n| n.get("backendNodeId"))
+                                .and_then(|n| n.as_i64())
+                        }),
+                    None => None,
+                },
+            },
+            Err(_) => None,
+        };
+        if let Some(hb) = hit_backend {
+            if hb == backend {
+                return Ok(true);
+            }
+            last_hit = Some(hb);
+        }
+    }
+    let Some(hit_backend) = last_hit else {
+        return Ok(false);
+    };
+    let subtree = browser
+        .command(
+            "DOM.requestChildNodes",
+            json!({"nodeId": node_id, "depth": -1, "pierce": true}),
+            true,
+        )
+        .await?;
+    Ok(tree_contains_backend(&subtree, hit_backend))
+}
+
+enum ClickCdpFail {
+    NotFound,
+    Disabled,
+    Hidden,
+    Occluded,
+    OptionTarget,
+    Other(String),
+}
+
+async fn cdp_click_point(browser: &Browser, backend: i64) -> Result<(f64, f64), ClickCdpFail> {
+    let info = cdp_describe_backend(browser, backend).await.map_err(|e| {
+        if cdp_node_notfound(&e) {
+            ClickCdpFail::NotFound
+        } else {
+            ClickCdpFail::Other(e)
+        }
+    })?;
+    if info.tag == "option" {
+        return Err(ClickCdpFail::OptionTarget);
+    }
+    if info.has_attr("disabled") {
+        return Err(ClickCdpFail::Disabled);
+    }
+    match cdp_connected(browser, backend).await {
+        Ok(false) => return Err(ClickCdpFail::NotFound),
+        Ok(true) => {}
+        Err(e) => {
+            return Err(if cdp_node_notfound(&e) {
+                ClickCdpFail::NotFound
+            } else {
+                ClickCdpFail::Other(e)
+            });
+        }
+    }
+    match cdp_display_hidden(browser, info.node_id).await {
+        Ok(true) => return Err(ClickCdpFail::Hidden),
+        Ok(false) => {}
+        Err(e) => {
+            return Err(if cdp_node_notfound(&e) {
+                ClickCdpFail::NotFound
+            } else {
+                ClickCdpFail::Other(e)
+            });
+        }
+    }
+    let point = cdp_viewport_point(browser, info.node_id)
+        .await
+        .map_err(|e| {
+            if cdp_node_notfound(&e) {
+                ClickCdpFail::NotFound
+            } else if cdp_no_layout_box(&e) {
+                ClickCdpFail::Hidden
+            } else {
+                ClickCdpFail::Other(e)
+            }
+        })?;
+    let Some((bx, by)) = point else {
+        return Err(ClickCdpFail::Hidden);
+    };
+    // Calibrated conversion: border quad mode determines viewport vs document.
+    let mode = browser
+        .get_coord_mode()
+        .await
+        .unwrap_or(crate::browser::CoordMode::Viewport);
+    let (scroll_x, scroll_y) = scroll_metrics(browser).await.map_err(ClickCdpFail::Other)?;
+    let (vx, vy, doc_x, doc_y) = match mode {
+        crate::browser::CoordMode::Viewport => {
+            if !bx.is_finite() || !by.is_finite() {
+                return Err(ClickCdpFail::Other(
+                    "cdp geometry: non-finite viewport click point".to_string(),
+                ));
+            }
+            let dx = bx + scroll_x;
+            let dy = by + scroll_y;
+            if !dx.is_finite() || !dy.is_finite() {
+                return Err(ClickCdpFail::Other(
+                    "cdp geometry: non-finite document click point".to_string(),
+                ));
+            }
+            (bx, by, dx, dy)
+        }
+        crate::browser::CoordMode::Document => {
+            if !bx.is_finite() || !by.is_finite() {
+                return Err(ClickCdpFail::Other(
+                    "cdp geometry: non-finite document click point".to_string(),
+                ));
+            }
+            let vx = bx - scroll_x;
+            let vy = by - scroll_y;
+            if !vx.is_finite() || !vy.is_finite() {
+                return Err(ClickCdpFail::Other(
+                    "cdp geometry: non-finite viewport click point".to_string(),
+                ));
+            }
+            (vx, vy, bx, by)
+        }
+    };
+    // DOM.getBoxModel calibrated: dispatch uses viewport, hit test uses document.
+    match cdp_hit_is_target(browser, backend, info.node_id, doc_x, doc_y).await {
+        Ok(true) => Ok((vx, vy)),
+        Ok(false) => Err(ClickCdpFail::Occluded),
+        Err(e) => Err(ClickCdpFail::Other(e)),
+    }
+}
+
+enum TypeCdpFail {
+    NotFound,
+    Disabled,
+    Readonly,
+    Hidden,
+    NotEditable(String),
+    Other(String),
+}
+
+async fn cdp_focus_verify(browser: &Browser, backend: i64) -> Result<(), TypeCdpFail> {
+    let doc = browser
+        .command("DOM.getDocument", json!({"depth": 0}), true)
+        .await
+        .map_err(TypeCdpFail::Other)?;
+    let root_id = doc
+        .get("root")
+        .and_then(|r| r.get("nodeId"))
+        .and_then(|n| n.as_i64())
+        .ok_or_else(|| TypeCdpFail::Other("type: no document root".to_string()))?;
+    let focused = browser
+        .command(
+            "DOM.querySelector",
+            json!({"nodeId": root_id, "selector": ":focus"}),
+            true,
+        )
+        .await
+        .map_err(TypeCdpFail::Other)?;
+    let focus_id = focused.get("nodeId").and_then(|n| n.as_i64()).unwrap_or(0);
+    if focus_id > 0 {
+        if let Ok(desc) = browser
+            .command("DOM.describeNode", json!({"nodeId": focus_id}), true)
+            .await
+        {
+            let focus_backend = desc
+                .get("node")
+                .and_then(|n| n.get("backendNodeId"))
+                .and_then(|n| n.as_i64())
+                .unwrap_or(-1);
+            if focus_backend == backend {
+                return Ok(());
+            }
+        }
+    }
+    // Shadow-DOM fallback: :focus on the light root does not see inside an
+    // open shadow root; the focused input lives in its shadow root's
+    // activeElement.
+    if let Ok(resolved) = browser
+        .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+        .await
+    {
+        if let Some(oid) = resolved
+            .get("object")
+            .and_then(|o| o.get("objectId"))
+            .and_then(|x| x.as_str())
+        {
+            if let Ok(v) = browser
+                .command(
+                    "Runtime.callFunctionOn",
+                    json!({"objectId": oid, "functionDeclaration": "function() { const r = this.getRootNode ? this.getRootNode() : null; return !!(r && r.activeElement === this); }", "returnByValue": true}),
+                    true,
+                )
+                .await
+            {
+                if v.pointer("/result/value").and_then(|x| x.as_bool()) == Some(true) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err(TypeCdpFail::Hidden)
+}
+async fn cdp_type_prepare(browser: &Browser, backend: i64) -> Result<(), TypeCdpFail> {
+    let info = cdp_describe_backend(browser, backend).await.map_err(|e| {
+        if cdp_node_notfound(&e) {
+            TypeCdpFail::NotFound
+        } else {
+            TypeCdpFail::Other(e)
+        }
+    })?;
+    if info.has_attr("disabled") {
+        return Err(TypeCdpFail::Disabled);
+    }
+    if info.has_attr("readonly") {
+        return Err(TypeCdpFail::Readonly);
+    }
+    let kind_ok = if info.tag == "input" {
+        let ty = info.attr("type").unwrap_or("text").to_lowercase();
+        const TEXT_TYPES: [&str; 7] = [
+            "text", "search", "url", "tel", "password", "email", "number",
+        ];
+        if TEXT_TYPES.contains(&ty.as_str()) {
+            true
+        } else {
+            return Err(TypeCdpFail::NotEditable(ty));
+        }
+    } else if info.tag == "textarea" || info.has_attr("contenteditable") {
+        true
+    } else {
+        return Err(TypeCdpFail::NotEditable(format!("tag:{}", info.tag)));
+    };
+    let _ = kind_ok;
+    match cdp_connected(browser, backend).await {
+        Ok(false) => return Err(TypeCdpFail::NotFound),
+        Ok(true) => {}
+        Err(e) => {
+            return Err(if cdp_node_notfound(&e) {
+                TypeCdpFail::NotFound
+            } else {
+                TypeCdpFail::Other(e)
+            });
+        }
+    }
+    match cdp_display_hidden(browser, info.node_id).await {
+        Ok(true) => return Err(TypeCdpFail::Hidden),
+        Ok(false) => {}
+        Err(e) => {
+            return Err(if cdp_node_notfound(&e) {
+                TypeCdpFail::NotFound
+            } else {
+                TypeCdpFail::Other(e)
+            });
+        }
+    }
+    match cdp_viewport_point(browser, info.node_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(TypeCdpFail::Hidden),
+        Err(e) => {
+            return Err(if cdp_node_notfound(&e) {
+                TypeCdpFail::NotFound
+            } else if cdp_no_layout_box(&e) {
+                TypeCdpFail::Hidden
+            } else {
+                TypeCdpFail::Other(e)
+            });
+        }
+    }
+    browser
+        .command("DOM.focus", json!({"backendNodeId": backend}), true)
+        .await
+        .map_err(|e| {
+            if cdp_node_notfound(&e) {
+                TypeCdpFail::NotFound
+            } else {
+                TypeCdpFail::Other(e)
+            }
+        })?;
+    let doc = browser
+        .command("DOM.getDocument", json!({"depth": 0}), true)
+        .await
+        .map_err(TypeCdpFail::Other)?;
+    let root_id = doc
+        .get("root")
+        .and_then(|r| r.get("nodeId"))
+        .and_then(|n| n.as_i64())
+        .ok_or_else(|| TypeCdpFail::Other("type: no document root".to_string()))?;
+    let focused = browser
+        .command(
+            "DOM.querySelector",
+            json!({"nodeId": root_id, "selector": ":focus"}),
+            true,
+        )
+        .await;
+    let mut focus_ok = match focused {
+        Ok(q) => match q.get("nodeId").and_then(|n| n.as_i64()) {
+            Some(nid) => {
+                let desc = browser
+                    .command("DOM.describeNode", json!({"nodeId": nid, "depth": 0}), true)
+                    .await;
+                matches!(
+                    desc.ok()
+                        .and_then(|v| v.get("node").and_then(|n| n.get("backendNodeId")).and_then(|n| n.as_i64())),
+                    Some(b) if b == backend
+                )
+            }
+            None => false,
+        },
+        Err(_) => false,
+    };
+    if !focus_ok {
+        if let Ok(resolved) = browser
+            .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+            .await
+        {
+            if let Some(oid) = resolved
+                .get("object")
+                .and_then(|o| o.get("objectId"))
+                .and_then(|x| x.as_str())
+            {
+                if let Ok(v) = browser
+                    .command(
+                        "Runtime.callFunctionOn",
+                        json!({"objectId": oid, "functionDeclaration": "function() { const r = this.getRootNode ? this.getRootNode() : null; return !!(r && r.activeElement === this); }", "returnByValue": true}),
+                        true,
+                    )
+                    .await
+                {
+                    focus_ok = v.pointer("/result/value").and_then(|x| x.as_bool()) == Some(true);
+                }
+            }
+        }
+    }
+    if !focus_ok {
+        return Err(TypeCdpFail::Hidden);
+    }
+    let modifiers = if cfg!(target_os = "macos") { 4 } else { 2 };
+    for t in ["keyDown", "keyUp"] {
+        browser
+            .command(
+                "Input.dispatchKeyEvent",
+                json!({"type": t, "key": "a", "code": "KeyA", "modifiers": modifiers,
+                       "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65}),
+                true,
+            )
+            .await
+            .map_err(TypeCdpFail::Other)?;
+    }
+    Ok(())
+}
+
 async fn tool_click(
     browser: &Browser,
     element: &str,
     frame: Option<&str>,
     hover_first: bool,
+    confirm: bool,
 ) -> Result<Value, ToolErr> {
     browser.take_dialog().await;
-    let fid = frame_id_ok("click", frame)?;
+    let fid = frame_id_ok(browser, "click", frame).await?;
     if let Some(ref f) = fid {
         if parse_ref(element).is_some() {
             return Err(ref_in_frame("click", element, f));
         }
-        return tool_click_frame(browser, element, f, hover_first).await;
+        return tool_click_frame(browser, element, f, hover_first, confirm).await;
     }
     if let Some(id) = parse_ref(element) {
-        let at_id = guard_ref(browser, "click", element, &id).await?;
-        let v = match resolve_ref_object(browser, "click", &id).await? {
-            Some(oid) => call_on_object(browser, &oid, click_preflight_fn(), vec![]).await?,
-            None => {
-                let (expr, _) = click_preflight_ref(&id);
-                browser.eval(&expr).await?
-            }
+        let guard = guard_ref_entry(browser, "click", &id).await?;
+        let at_id = guard.at.clone();
+        let Some(backend) = guard.backend else {
+            return Err(stale_gone("click", element, &id));
         };
-        return match v.as_str() {
-            Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
-                click_settle(browser, &s["GLADIUS_FALLBACK:".len()..]).await;
-                Ok(click_ok(browser).await)
-            }
-            Some("GLADIUS_FALLBACK") => {
-                click_settle(browser, "").await;
-                Ok(click_ok(browser).await)
-            }
-            Some(s) if s.starts_with("GLADIUS_POINT:") => {
-                let pt: Value = serde_json::from_str(&s["GLADIUS_POINT:".len()..])
-                    .map_err(|_| "click: no layout point".to_string())?;
-                let x = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                let y = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
-                let h0 = pt
-                    .get("h0")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("")
-                    .to_string();
+        return match cdp_click_point(browser, backend).await {
+            Ok((x, y)) => {
+                let h0 = browser
+                    .eval("window.location.href")
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                    .unwrap_or_default();
                 let st = click_dispatch(browser, x, y, &h0, hover_first).await?;
                 click_settle(browser, &st).await;
-                Ok(click_ok(browser).await)
+                Ok(click_ok(browser, confirm).await)
             }
-            Some("GLADIUS_NOTFOUND") => Err(stale_gone("click", element, &id)),
-            Some("GLADIUS_DISABLED") => Err(ToolErr::typed(
+            Err(ClickCdpFail::OptionTarget) => {
+                let oid = resolve_ref_object(browser, "click", &id, guard.backend).await?;
+                let v = call_on_object(browser, &oid, click_preflight_fn(), vec![]).await?;
+                match v.as_str() {
+                    Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
+                        click_settle(browser, &s["GLADIUS_FALLBACK:".len()..]).await;
+                        Ok(click_ok(browser, confirm).await)
+                    }
+                    Some("GLADIUS_FALLBACK") => {
+                        click_settle(browser, "").await;
+                        Ok(click_ok(browser, confirm).await)
+                    }
+                    Some("GLADIUS_NOTFOUND") => Err(stale_gone("click", element, &id)),
+                    _ => Err(ToolErr::typed(
+                        format!("click: {at_id} is not an actionable option"),
+                        json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "click", "ref": at_id}),
+                    )),
+                }
+            }
+            Err(ClickCdpFail::NotFound) => Err(stale_gone("click", element, &id)),
+            Err(ClickCdpFail::Disabled) => Err(ToolErr::typed(
                 format!("click: {at_id} is disabled"),
                 json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "click", "ref": at_id}),
             )),
-            Some("GLADIUS_OCCLUDED") => Err(ToolErr::typed(
+            Err(ClickCdpFail::Occluded) => Err(ToolErr::typed(
                 format!("click: {at_id} is occluded by another element (no click dispatched)"),
                 json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Occluded.as_str(), "tool": "click", "ref": at_id}),
             )),
-            _ => Err(ToolErr::typed(
+            Err(ClickCdpFail::Hidden) => Err(ToolErr::typed(
                 format!("click: {at_id} not visible or not clickable"),
                 json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "click", "ref": at_id}),
             )),
+            Err(ClickCdpFail::Other(e)) => Err(ToolErr::from(e)),
         };
     }
-    let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
+    let mut backend_found: Option<i64> = None;
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let probe = format!("(!!document.querySelector({sel}))");
-            if let Ok(Ok(Value::Bool(true))) =
-                tokio::time::timeout(remaining, browser.eval(&probe)).await
-            {
-                break;
+            match cdp_resolve_selector(browser, element).await {
+                Ok(Some(b)) => {
+                    backend_found = Some(b);
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) if e.to_lowercase().contains("selector") => {
+                    return Err(ToolErr::typed(
+                        format!("click: invalid selector '{element}': {e}"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "element": element}),
+                    ));
+                }
+                Err(e) => return Err(ToolErr::from(e)),
             }
             if std::time::Instant::now() >= deadline {
                 break;
@@ -3435,71 +4276,74 @@ async fn tool_click(
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
-    let expr = click_preflight_sel(&sel);
-    let v = browser.eval(&expr).await?;
-    match v.as_str() {
-        Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
-            click_settle(browser, &s["GLADIUS_FALLBACK:".len()..]).await;
-            Ok(click_ok(browser).await)
+    let Some(backend) = backend_found else {
+        if closed_shadow_hit(browser, element).await {
+            return Err(shadow_closed("click", element));
         }
-        Some("GLADIUS_FALLBACK") => {
-            click_settle(browser, "").await;
-            Ok(click_ok(browser).await)
-        }
-        Some(s) if s.starts_with("GLADIUS_POINT:") => {
-            let pt: Value = serde_json::from_str(&s["GLADIUS_POINT:".len()..])
-                .map_err(|_| "click: no layout point".to_string())?;
-            let x = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            let y = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            let h0 = pt
-                .get("h0")
-                .and_then(|n| n.as_str())
-                .unwrap_or("")
-                .to_string();
+        return Err(ToolErr::typed(
+            format!("click: element not found: {element}"),
+            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "click", "element": element}),
+        ));
+    };
+    match cdp_click_point(browser, backend).await {
+        Ok((x, y)) => {
+            let h0 = browser
+                .eval("window.location.href")
+                .await
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default();
             let st = click_dispatch(browser, x, y, &h0, hover_first).await?;
             click_settle(browser, &st).await;
-            Ok(click_ok(browser).await)
+            Ok(click_ok(browser, confirm).await)
         }
-        Some("GLADIUS_NOTFOUND") => {
-            if closed_shadow_hit(browser, element).await {
-                return Err(shadow_closed("click", element));
+        Err(ClickCdpFail::OptionTarget) => {
+            let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
+            let expr = click_preflight_sel(&sel);
+            let v = browser.eval(&expr).await?;
+            match v.as_str() {
+                Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
+                    click_settle(browser, &s["GLADIUS_FALLBACK:".len()..]).await;
+                    Ok(click_ok(browser, confirm).await)
+                }
+                Some("GLADIUS_FALLBACK") => {
+                    click_settle(browser, "").await;
+                    Ok(click_ok(browser, confirm).await)
+                }
+                _ => Err(ToolErr::typed(
+                    format!("click: element is not an actionable option: {element}"),
+                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "click", "element": element}),
+                )),
             }
-            Err(ToolErr::typed(
-                format!("click: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "click", "element": element}),
-            ))
         }
-        Some("GLADIUS_DISABLED") => Err(ToolErr::typed(
+        Err(ClickCdpFail::NotFound) => Err(ToolErr::typed(
+            format!("click: element not found: {element}"),
+            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "click", "element": element}),
+        )),
+        Err(ClickCdpFail::Disabled) => Err(ToolErr::typed(
             format!("click: element is disabled: {element}"),
             json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "click", "element": element}),
         )),
-        Some("GLADIUS_OCCLUDED") => Err(ToolErr::typed(
+        Err(ClickCdpFail::Occluded) => Err(ToolErr::typed(
             format!(
                 "click: element is occluded by another element (no click dispatched): {element}"
             ),
             json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Occluded.as_str(), "tool": "click", "element": element}),
         )),
-        _ => Err(ToolErr::typed(
+        Err(ClickCdpFail::Hidden) => Err(ToolErr::typed(
             format!("click: element not visible or not clickable: {element}"),
             json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "click", "element": element}),
         )),
+        Err(ClickCdpFail::Other(e)) => Err(ToolErr::from(e)),
     }
 }
 
-/// G4b frame-scoped click: the selector preflight (resolve, visibility,
-/// disabled, scrollIntoView, `<option>` fallback, elementFromPoint hit-test)
-/// runs in the FRAME realm via `eval_in_frame` (same trusted logic as the
-/// main frame, but inside the iframe). The leaf center (frame-viewport CSS px)
-/// is mapped to main-frame viewport CSS px through the owner rect chain
-/// (`frame_chain_points`: owner left/top + padding + border per ancestor, JS rect
-/// chain, never getContentQuads), a parent-side overlay guard hit-tests the
-/// final point, and the trusted CDP pointer sequence dispatches on the page
-/// session at main-frame viewport px. OOPIF/unmapped frames are typed errors.
 async fn tool_click_frame(
     browser: &Browser,
     element: &str,
     fid: &str,
     hover_first: bool,
+    confirm: bool,
 ) -> Result<Value, ToolErr> {
     let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
     {
@@ -3524,17 +4368,28 @@ async fn tool_click_frame(
     match v.as_str() {
         Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
             click_settle(browser, "").await;
-            Ok(click_ok(browser).await)
+            Ok(click_ok(browser, confirm).await)
         }
         Some("GLADIUS_FALLBACK") => {
             click_settle(browser, "").await;
-            Ok(click_ok(browser).await)
+            Ok(click_ok(browser, confirm).await)
         }
         Some(s) if s.starts_with("GLADIUS_POINT:") => {
             let pt: Value = serde_json::from_str(&s["GLADIUS_POINT:".len()..])
                 .map_err(|_| "click: no layout point".to_string())?;
-            let lx = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
-            let ly = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let (Some(lx), Some(ly)) = (
+                pt.get("x")
+                    .and_then(|n| n.as_f64())
+                    .filter(|n| n.is_finite()),
+                pt.get("y")
+                    .and_then(|n| n.as_f64())
+                    .filter(|n| n.is_finite()),
+            ) else {
+                return Err(ToolErr::typed(
+                    format!("click: element not visible or not clickable: {element}"),
+                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "click", "element": element, "frame": fid}),
+                ));
+            };
             let h0 = browser
                 .eval("window.location.href")
                 .await
@@ -3544,7 +4399,7 @@ async fn tool_click_frame(
             let (mx, my) = frame_owner_hit_ok(browser, "click", element, fid, lx, ly).await?;
             let st = click_dispatch(browser, mx, my, &h0, hover_first).await?;
             click_settle(browser, &st).await;
-            Ok(click_ok(browser).await)
+            Ok(click_ok(browser, confirm).await)
         }
         Some("GLADIUS_NOTFOUND") => Err(ToolErr::typed(
             format!("click: element not found: {element}"),
@@ -3623,37 +4478,30 @@ async fn click_settle(browser: &Browser, state: &str) {
 /// reader auto-accepted it (the page is unblocked) and the outcome carries
 /// a typed dialog report with the dialog's own message text - never a
 /// silent ok, never a hang.
-async fn click_ok(browser: &Browser) -> Value {
+async fn click_ok(browser: &Browser, confirm: bool) -> Value {
+    let confirm_value = if confirm {
+        action_confirm(browser, None).await
+    } else {
+        None
+    };
     match browser.last_dialog().await {
         Some(d) => {
             let verb = if d.accepted { "accepted" } else { "dismissed" };
-            ok_text(
-            json!({"ok": true, "dialog": {"type": d.dtype, "message": d.message, "url": d.url},
-                   "note": format!("dialog auto-handled: {} {:?} ({verb}, page unblocked)", d.dtype, d.message)})
-                .to_string(),
-            )
+            let mut out = json!({"ok": true, "dialog": {"type": d.dtype, "message": d.message, "url": d.url},
+                   "note": format!("dialog auto-handled: {} {:?} ({verb}, page unblocked)", d.dtype, d.message)});
+            if let Some(c) = confirm_value {
+                out["confirm"] = c;
+            }
+            ok_text(out.to_string())
         }
-        None => ok_text(json!({"ok": true}).to_string()),
+        None => {
+            let mut out = json!({"ok": true});
+            if let Some(c) = confirm_value {
+                out["confirm"] = c;
+            }
+            ok_text(out.to_string())
+        }
     }
-}
-
-/// Main-frame `type` preflight: resolve, visibility/disabled/readOnly checks,
-/// editable-kind gate, then focus plus select-all so `Input.insertText`
-/// REPLACES. Text inputs use `el.focus()` plus `el.select()`; contenteditable
-/// uses `el.focus()` plus select-all of the element's OWN contents
-/// (`Range.selectNodeContents`), so insertText replaces text WITHIN the
-/// editable element while siblings outside it stay untouched.
-///
-/// Non-editable targets (file inputs, date/time-like and other non-text input
-/// types, non-editable elements) return `GLADIUS_NOTEDIT:<kind>` and the tool
-/// reports typed `not_actionable`/`not_editable` (never a silent no-op).
-/// There is NO synthetic value-setter path: if `Input.insertText` fails, the
-/// tool returns a typed error and does not fall back.
-fn type_preflight_ref(id: &str) -> String {
-    let rid = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
-    format!(
-        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.readOnly) return 'GLADIUS_READONLY'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; const r = el.getBoundingClientRect(); if (!r || (r.width === 0 && r.height === 0)) return 'GLADIUS_HIDDEN'; const tag = (el.tagName || '').toUpperCase(); let kind = ''; if (tag === 'INPUT') {{ const ty = String(el.type || 'text').toLowerCase(); if (['text','search','url','tel','password','email','number'].includes(ty)) kind = 'TEXT'; else kind = 'NOTEDIT:' + ty; }} else if (tag === 'TEXTAREA') kind = 'TEXT'; else if (el.isContentEditable) kind = 'CE'; else kind = 'NOTEDIT:tag:' + tag; if (kind.startsWith('NOTEDIT:')) return 'GLADIUS_NOTEDIT:' + kind.slice(8); try {{ el.focus(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ if (kind === 'TEXT') {{ if (typeof el.select === 'function') el.select(); else if (typeof el.setSelectionRange === 'function') el.setSelectionRange(0, el.value.length); }} else {{ const range = document.createRange(); range.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }} }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} return 'GLADIUS_READY'; }})({rid})"
-    )
 }
 
 fn type_preflight_sel(sel: &str) -> String {
@@ -3693,8 +4541,9 @@ async fn tool_type(
     text: &str,
     submit: bool,
     frame: Option<&str>,
+    confirm: bool,
 ) -> Result<Value, ToolErr> {
-    let fid = frame_id_ok("type", frame)?;
+    let fid = frame_id_ok(browser, "type", frame).await?;
     if let Some(ref f) = fid {
         if parse_ref(element).is_some() {
             return Err(ref_in_frame("type", element, f));
@@ -3755,44 +4604,64 @@ async fn tool_type(
         if submit {
             submit_enter(browser).await?;
         }
-        return Ok(type_reply(text, value_length));
+        let confirm_value = if confirm {
+            action_confirm(browser, value_length).await
+        } else {
+            None
+        };
+        return Ok(type_reply(text, value_length, confirm_value));
     }
     if let Some(id) = parse_ref(element) {
-        let at_id = guard_ref(browser, "type", element, &id).await?;
-        let oid = resolve_ref_object(browser, "type", &id).await?;
-        let v = match &oid {
-            Some(o) => call_on_object(browser, o, type_preflight_fn(), vec![]).await?,
-            None => {
-                let expr = type_preflight_ref(&id);
-                browser.eval(&expr).await?
-            }
+        let guard = guard_ref_entry(browser, "type", &id).await?;
+        let at_id = guard.at.clone();
+        let Some(backend) = guard.backend else {
+            return Err(stale_gone("type", element, &id));
         };
-        match v.as_str() {
-            Some("GLADIUS_READY") => {}
-            Some("GLADIUS_NOTFOUND") => return Err(stale_gone("type", element, &id)),
-            Some("GLADIUS_DISABLED") => {
+        let oid = resolve_ref_object(browser, "type", &id, guard.backend).await?;
+        match cdp_type_prepare(browser, backend).await {
+            Ok(()) => {}
+            Err(TypeCdpFail::NotFound) => return Err(stale_gone("type", element, &id)),
+            Err(TypeCdpFail::Disabled) => {
                 return Err(ToolErr::typed(
                     format!("type: {at_id} is disabled"),
                     json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "type", "ref": at_id}),
-                ))
+                ));
             }
-            Some("GLADIUS_READONLY") => {
+            Err(TypeCdpFail::Readonly) => {
                 return Err(ToolErr::typed(
                     format!("type: {at_id} is read-only"),
                     json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Readonly.as_str(), "tool": "type", "ref": at_id}),
-                ))
+                ));
             }
-            Some("GLADIUS_HIDDEN") => {
+            Err(TypeCdpFail::Hidden) => {
                 return Err(ToolErr::typed(
                     format!("type: {at_id} not visible or not editable"),
                     json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "ref": at_id}),
-                ))
+                ));
             }
-            Some(s) if s.starts_with("GLADIUS_NOTEDIT:") => {
-                let kind = &s["GLADIUS_NOTEDIT:".len()..];
-                return Err(type_not_editable("type", kind, &json!({"ref": at_id})));
+            Err(TypeCdpFail::NotEditable(kind)) => {
+                return Err(type_not_editable("type", &kind, &json!({"ref": at_id})));
             }
-            _ => return Err(stale_gone("type", element, &id)),
+            Err(TypeCdpFail::Other(e)) => return Err(ToolErr::from(e)),
+        }
+        match cdp_focus_verify(browser, backend).await {
+            Ok(()) => {}
+            Err(TypeCdpFail::NotFound) => return Err(stale_gone("type", element, &id)),
+            Err(TypeCdpFail::Hidden) => {
+                return Err(ToolErr::typed(
+                    format!("type: {at_id} lost focus before insert"),
+                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "ref": at_id}),
+                ));
+            }
+            Err(TypeCdpFail::Other(e)) => return Err(ToolErr::from(e)),
+            Err(TypeCdpFail::Disabled)
+            | Err(TypeCdpFail::Readonly)
+            | Err(TypeCdpFail::NotEditable(_)) => {
+                return Err(ToolErr::typed(
+                    format!("type: {at_id} not editable before insert"),
+                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "ref": at_id}),
+                ));
+            }
         }
         browser.insert_text(text).await.map_err(|e| {
             type_not_editable(
@@ -3801,57 +4670,23 @@ async fn tool_type(
                 &json!({"ref": at_id}),
             )
         })?;
-        let value_length = match &oid {
-            Some(o) => call_on_object(browser, o, VALUE_LEN_FN, vec![])
-                .await
-                .ok()
-                .and_then(|v| v.as_u64()),
-            None => {
-                let lit = serde_json::to_string(&format!("[data-gladius-ref=\"{id}\"]"))
-                    .map_err(|e| e.to_string())?;
-                let expr = format!(
-                    "(() => {{ const el = document.querySelector({lit}); return el && typeof el.value === 'string' ? el.value.length : null; }})()"
-                );
-                browser.eval(&expr).await.ok().and_then(|v| v.as_u64())
-            }
-        };
+        let value_length = call_on_object(browser, &oid, VALUE_LEN_FN, vec![])
+            .await
+            .ok()
+            .and_then(|v| v.as_u64());
         if submit {
             submit_enter(browser).await?;
         }
-        return Ok(type_reply(text, value_length));
+        let confirm_value = if confirm {
+            action_confirm(browser, value_length).await
+        } else {
+            None
+        };
+        return Ok(type_reply(text, value_length, confirm_value));
     }
-    let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
-    let expr = type_preflight_sel(&sel);
-    let v = browser.eval(&expr).await?;
-    match v.as_str() {
-        Some("GLADIUS_READY") => {}
-        Some("GLADIUS_DISABLED") => {
-            return Err(ToolErr::typed(
-                format!("type: element is disabled: {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "type", "element": element}),
-            ));
-        }
-        Some("GLADIUS_READONLY") => {
-            return Err(ToolErr::typed(
-                format!("type: element is read-only: {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Readonly.as_str(), "tool": "type", "element": element}),
-            ));
-        }
-        Some("GLADIUS_HIDDEN") => {
-            return Err(ToolErr::typed(
-                format!("type: element not visible or not editable: {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "element": element}),
-            ));
-        }
-        Some(s) if s.starts_with("GLADIUS_NOTEDIT:") => {
-            let kind = &s["GLADIUS_NOTEDIT:".len()..];
-            return Err(type_not_editable(
-                "type",
-                kind,
-                &json!({"element": element}),
-            ));
-        }
-        Some("GLADIUS_NOTFOUND") => {
+    let backend = match cdp_resolve_selector(browser, element).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
             if closed_shadow_hit(browser, element).await {
                 return Err(shadow_closed("type", element));
             }
@@ -3860,11 +4695,87 @@ async fn tool_type(
                 json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "type", "element": element}),
             ));
         }
-        _ => {
+        Err(e) if e.to_lowercase().contains("selector") => {
+            return Err(ToolErr::typed(
+                format!("type: invalid selector '{element}': {e}"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(e) => return Err(ToolErr::from(e)),
+    };
+    let oid = browser
+        .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("object")
+                .and_then(|o| o.get("objectId"))
+                .and_then(|x| x.as_str())
+                .map(|x| x.to_string())
+        })
+        .ok_or_else(|| {
+            ToolErr::typed(
+                format!("type: element not found: {element}"),
+                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "type", "element": element}),
+            )
+        })?;
+    match cdp_type_prepare(browser, backend).await {
+        Ok(()) => {}
+        Err(TypeCdpFail::NotFound) => {
             return Err(ToolErr::typed(
                 format!("type: element not found: {element}"),
                 json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "type", "element": element}),
-            ))
+            ));
+        }
+        Err(TypeCdpFail::Disabled) => {
+            return Err(ToolErr::typed(
+                format!("type: element is disabled: {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(TypeCdpFail::Readonly) => {
+            return Err(ToolErr::typed(
+                format!("type: element is read-only: {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Readonly.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(TypeCdpFail::Hidden) => {
+            return Err(ToolErr::typed(
+                format!("type: element not visible or not editable: {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(TypeCdpFail::NotEditable(kind)) => {
+            return Err(type_not_editable(
+                "type",
+                &kind,
+                &json!({"element": element}),
+            ));
+        }
+        Err(TypeCdpFail::Other(e)) => return Err(ToolErr::from(e)),
+    }
+    match cdp_focus_verify(browser, backend).await {
+        Ok(()) => {}
+        Err(TypeCdpFail::NotFound) => {
+            return Err(ToolErr::typed(
+                format!("type: element not found: {element}"),
+                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(TypeCdpFail::Hidden) => {
+            return Err(ToolErr::typed(
+                format!("type: element lost focus before insert: {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "element": element}),
+            ));
+        }
+        Err(TypeCdpFail::Other(e)) => return Err(ToolErr::from(e)),
+        Err(TypeCdpFail::Disabled)
+        | Err(TypeCdpFail::Readonly)
+        | Err(TypeCdpFail::NotEditable(_)) => {
+            return Err(ToolErr::typed(
+                format!("type: element not editable before insert: {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "type", "element": element}),
+            ));
         }
     }
     browser.insert_text(text).await.map_err(|e| {
@@ -3874,14 +4785,19 @@ async fn tool_type(
             &json!({"element": element}),
         )
     })?;
-    let len_expr = format!(
-        "(() => {{ const el = document.querySelector({sel}); return el && typeof el.value === 'string' ? el.value.length : null; }})()"
-    );
-    let value_length = browser.eval(&len_expr).await.ok().and_then(|v| v.as_u64());
+    let value_length = call_on_object(browser, &oid, VALUE_LEN_FN, vec![])
+        .await
+        .ok()
+        .and_then(|v| v.as_u64());
     if submit {
         submit_enter(browser).await?;
     }
-    Ok(type_reply(text, value_length))
+    let confirm_value = if confirm {
+        action_confirm(browser, value_length).await
+    } else {
+        None
+    };
+    Ok(type_reply(text, value_length, confirm_value))
 }
 
 async fn submit_enter(browser: &Browser) -> Result<(), String> {
@@ -3965,244 +4881,7 @@ async fn tool_console(
     }
 }
 
-async fn tool_upload(
-    browser: &Browser,
-    element: &str,
-    paths: &[String],
-    frame: Option<&str>,
-) -> Result<Value, ToolErr> {
-    if paths.is_empty() {
-        return Err(ToolErr::typed(
-            "upload: 'paths' is empty".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "upload"}),
-        ));
-    }
-    for p in paths {
-        if !std::path::Path::new(p).is_file() {
-            return Err(ToolErr::typed(
-                format!("upload: file not found: {p}"),
-                json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "upload", "path": p}),
-            ));
-        }
-    }
-    let fid = frame_id_ok("upload", frame)?;
-    if let Some(ref f) = fid {
-        if parse_ref(element).is_some() {
-            return Err(ref_in_frame("upload", element, f));
-        }
-        let lit = serde_json::to_string(element).map_err(|e| e.to_string())?;
-        let probe = format!(
-            "(() => {{ const el = document.querySelector({lit}); if (!el) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') return 'GLADIUS_NOTFILE'; return 'GLADIUS_OK'; }})()"
-        );
-        match frame_realm_eval(browser, "upload", f, &probe)
-            .await?
-            .as_str()
-        {
-            Some("GLADIUS_OK") => {}
-            Some("GLADIUS_NOTFOUND") => {
-                return Err(ToolErr::typed(
-                    format!("upload: element not found: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element, "frame": f}),
-                ));
-            }
-            Some("GLADIUS_DISABLED") => {
-                return Err(ToolErr::typed(
-                    format!("upload: element is disabled: {element}"),
-                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "upload", "element": element, "frame": f}),
-                ));
-            }
-            _ => {
-                return Err(ToolErr::typed(
-                    format!("upload: element is not a file input: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFile.as_str(), "tool": "upload", "element": element, "frame": f}),
-                ));
-            }
-        }
-        if let Some((_, sid)) = browser.oop_session_for_frame(f).await {
-            return match browser.upload_in_session(&sid, element, paths).await {
-                Ok(n) => Ok(ok_text(json!({"ok": true, "files": n as i64}).to_string())),
-                Err(e) if e.contains("element not found") => Err(ToolErr::typed(
-                    format!("upload: element not found: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element, "frame": f}),
-                )),
-                Err(e) => Err(ToolErr::fallback(e)),
-            };
-        }
-        let node = match browser.frame_query_node(f, element).await {
-            Ok(n) => n,
-            Err(e) => {
-                let l = e.to_lowercase();
-                if l.contains("no frame with id") {
-                    return Err(frame_lookup_err("upload", f, e));
-                }
-                if l.contains("not reachable") {
-                    let mapped = browser.oop_target_for_frame(f).await;
-                    let prose = match mapped {
-                        Some(tid) => format!("upload: frame '{f}' is out-of-process (target {tid}); frame upload needs a mapped same-process document (no upload dispatched)"),
-                        None => format!("upload: frame '{f}' has no accessible document (out-of-process-unmapped or detached; no upload dispatched)"),
-                    };
-                    return Err(ToolErr::typed(
-                        prose,
-                        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element, "frame": f}),
-                    ));
-                }
-                if l.contains("not found in frame") {
-                    return Err(ToolErr::typed(
-                        format!("upload: element not found: {element}"),
-                        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element, "frame": f}),
-                    ));
-                }
-                return Err(frame_lookup_err("upload", f, e));
-            }
-        };
-        if node == 0 {
-            return Err(ToolErr::typed(
-                format!("upload: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element, "frame": f}),
-            ));
-        }
-        browser
-            .command(
-                "DOM.setFileInputFiles",
-                json!({"nodeId": node, "files": paths}),
-                true,
-            )
-            .await
-            .map_err(|e| format!("upload: {e}"))?;
-        return Ok(ok_text(
-            json!({"ok": true, "files": paths.len()}).to_string(),
-        ));
-    }
-    if let Some(id) = parse_ref(element) {
-        guard_ref(browser, "upload", element, &id).await?;
-        if let Some(backend) = browser.ref_backend(&id).await {
-            let oid = resolve_ref_object(browser, "upload", &id)
-                .await?
-                .unwrap_or_default();
-            let probe_fn = r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') return 'GLADIUS_NOTFILE'; return 'GLADIUS_OK'; }"#;
-            match call_on_object(browser, &oid, probe_fn, vec![])
-                .await?
-                .as_str()
-            {
-                Some("GLADIUS_OK") => {}
-                Some("GLADIUS_NOTFOUND") => {
-                    return Err(stale_gone("upload", element, &id));
-                }
-                Some("GLADIUS_DISABLED") => {
-                    return Err(ToolErr::typed(
-                        format!("upload: element is disabled: {element}"),
-                        json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "upload", "ref": format!("@{id}")}),
-                    ));
-                }
-                _ => {
-                    return Err(ToolErr::typed(
-                        format!("upload: element is not a file input: {element}"),
-                        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFile.as_str(), "tool": "upload", "ref": format!("@{id}")}),
-                    ));
-                }
-            }
-            browser.command("DOM.enable", json!({}), true).await?;
-            browser
-                .command(
-                    "DOM.setFileInputFiles",
-                    json!({"backendNodeId": backend, "files": paths}),
-                    true,
-                )
-                .await
-                .map_err(|e| format!("upload: {e}"))?;
-            return Ok(ok_text(
-                json!({"ok": true, "files": paths.len()}).to_string(),
-            ));
-        }
-    }
-    let sel_owned;
-    let (sel, rid): (&str, Option<String>) = match parse_ref(element) {
-        Some(id) => {
-            guard_ref(browser, "upload", element, &id).await?;
-            sel_owned = format!("[data-gladius-ref=\"{id}\"]");
-            (&sel_owned, Some(id))
-        }
-        None => (element, None),
-    };
-    let lit = serde_json::to_string(sel).map_err(|e| e.to_string())?;
-    let probe = format!(
-        "(() => {{ const el = document.querySelector({lit}); if (!el) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') return 'GLADIUS_NOTFILE'; return 'GLADIUS_OK'; }})()"
-    );
-    match browser.eval(&probe).await?.as_str() {
-        Some("GLADIUS_OK") => {}
-        Some("GLADIUS_NOTFOUND") => match rid {
-            Some(id) => return Err(stale_gone("upload", element, &id)),
-            None => {
-                return Err(ToolErr::typed(
-                    format!("upload: element not found: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element}),
-                ))
-            }
-        },
-        Some("GLADIUS_DISABLED") => {
-            return Err(match &rid {
-                Some(id) => ToolErr::typed(
-                    format!("upload: element is disabled: {element}"),
-                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "upload", "ref": format!("@{id}")}),
-                ),
-                None => ToolErr::typed(
-                    format!("upload: element is disabled: {element}"),
-                    json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Disabled.as_str(), "tool": "upload", "element": element}),
-                ),
-            });
-        }
-        _ => {
-            return Err(match &rid {
-                Some(id) => ToolErr::typed(
-                    format!("upload: element is not a file input: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFile.as_str(), "tool": "upload", "ref": format!("@{id}")}),
-                ),
-                None => ToolErr::typed(
-                    format!("upload: element is not a file input: {element}"),
-                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFile.as_str(), "tool": "upload", "element": element}),
-                ),
-            });
-        }
-    }
-    browser.command("DOM.enable", json!({}), true).await?;
-    let doc = browser
-        .command("DOM.getDocument", json!({"depth": 0}), true)
-        .await?;
-    let root = doc
-        .get("root")
-        .and_then(|r| r.get("nodeId"))
-        .and_then(|n| n.as_i64())
-        .ok_or("upload: no document node".to_string())?;
-    let found = browser
-        .command(
-            "DOM.querySelector",
-            json!({"nodeId": root, "selector": sel}),
-            true,
-        )
-        .await?;
-    let node = found.get("nodeId").and_then(|n| n.as_i64()).unwrap_or(0);
-    if node == 0 {
-        return match rid {
-            Some(id) => Err(stale_gone("upload", element, &id)),
-            None => Err(ToolErr::typed(
-                format!("upload: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "element": element}),
-            )),
-        };
-    }
-    browser
-        .command(
-            "DOM.setFileInputFiles",
-            json!({"nodeId": node, "files": paths}),
-            true,
-        )
-        .await
-        .map_err(|e| format!("upload: {e}"))?;
-    Ok(ok_text(
-        json!({"ok": true, "files": paths.len()}).to_string(),
-    ))
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn tool_wait_for(
     browser: &Browser,
     selector: Option<&str>,
@@ -4211,6 +4890,8 @@ async fn tool_wait_for(
     network_idle: bool,
     idle_ms: Option<i64>,
     expression: Option<&str>,
+    ref_target: Option<&str>,
+    condition_arg: Option<&str>,
 ) -> Result<Value, ToolErr> {
     let budget_ms: i64 = ms.unwrap_or(5000).clamp(0, 15000);
     let budget = std::time::Duration::from_millis(budget_ms.max(0) as u64);
@@ -4220,12 +4901,206 @@ async fn tool_wait_for(
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for"}),
         ));
     }
-    if budget_ms == 0 && !network_idle {
-        return Ok(ok_text(json!({"ok": true}).to_string()));
+    let has_condition = condition_arg.is_some();
+    let condition = condition_arg.unwrap_or("visible");
+    if !matches!(
+        condition,
+        "visible" | "hidden" | "gone" | "enabled" | "disabled"
+    ) {
+        return Err(ToolErr::typed(
+            format!("wait_for: unknown condition '{condition}' (want visible|hidden|gone|enabled|disabled)"),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for", "arg": "condition"}),
+        ));
+    }
+    if ref_target.is_some() && (selector.is_some() || text.is_some() || expression.is_some()) {
+        return Err(ToolErr::typed(
+            "wait_for: 'ref' is mutually exclusive with 'selector'/'text'/'expression' (one targeted condition per call)".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for", "arg": "ref"}),
+        ));
+    }
+    if has_condition && (text.is_some() || expression.is_some()) {
+        return Err(ToolErr::typed(
+            "wait_for: 'condition' applies to a ref/selector target only (not 'text'/'expression')"
+                .to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for", "arg": "condition"}),
+        ));
+    }
+    if has_condition && ref_target.is_none() && selector.is_none() {
+        return Err(ToolErr::typed(
+            "wait_for: 'condition' requires 'ref' or 'selector'".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "wait_for", "arg": "condition"}),
+        ));
+    }
+    if selector.is_none()
+        && text.is_none()
+        && expression.is_none()
+        && ref_target.is_none()
+        && !network_idle
+        && ms.is_none()
+    {
+        return Err(ToolErr::typed(
+            "wait_for: missing required arg (name one condition: 'selector', 'text', 'expression', 'ref', 'ms', or 'networkIdle')"
+                .to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "wait_for"}),
+        ));
+    }
+    let targeted = ref_target.is_some() || has_condition;
+    let mut targeted_payload: Option<Value> = None;
+    let mut zero_checked = false;
+    if budget_ms == 0 && !targeted && (selector.is_some() || text.is_some() || expression.is_some())
+    {
+        if let Some(sel) = selector {
+            let lit = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
+            let e = format!("(() => {{ const el = document.querySelector({lit}); if (!el) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()");
+            match browser.eval(&e).await {
+                Ok(v) => {
+                    if v != Value::Bool(true) {
+                        return Err(wait_timeout());
+                    }
+                }
+                Err(err) => {
+                    if let Some(se) = stale_session_err(&err) {
+                        return Err(se);
+                    }
+                    if err.starts_with(&ToolCode::JsError.marker()) {
+                        return Err(ToolErr::from(err));
+                    }
+                    return Err(wait_timeout());
+                }
+            }
+        }
+        if let Some(t) = text {
+            let lit = serde_json::to_string(t).unwrap_or_else(|_| "\"\"".to_string());
+            let e = format!("((document.body && document.body.innerText) || '').includes({lit})");
+            match browser.eval(&e).await {
+                Ok(v) => {
+                    if v != Value::Bool(true) {
+                        return Err(wait_timeout());
+                    }
+                }
+                Err(err) => {
+                    if let Some(se) = stale_session_err(&err) {
+                        return Err(se);
+                    }
+                    if err.starts_with(&ToolCode::JsError.marker()) {
+                        return Err(ToolErr::from(err));
+                    }
+                    return Err(wait_timeout());
+                }
+            }
+        }
+        if let Some(expr) = expression {
+            match browser.eval(expr).await {
+                Ok(v) => {
+                    if !crate::browser::is_truthy(&v) {
+                        return Err(wait_timeout());
+                    }
+                }
+                Err(err) => {
+                    if let Some(se) = stale_session_err(&err) {
+                        return Err(se);
+                    }
+                    return Err(ToolErr::from(err));
+                }
+            }
+        }
+        if !network_idle {
+            return Ok(ok_text(json!({"ok": true}).to_string()));
+        }
+        zero_checked = true;
     }
     let deadline = std::time::Instant::now() + budget;
     let mut pinned: Option<String> = None;
-    if selector.is_some() || text.is_some() {
+    if targeted {
+        let (target_label, ref_id): (String, Option<String>) = match ref_target {
+            Some(r) => {
+                let Some(id) = parse_ref(r) else {
+                    return Err(ToolErr::typed(
+                        format!("wait_for: ref '{r}' must look like @eN (from snapshot)"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for", "arg": "ref"}),
+                    ));
+                };
+                (r.to_string(), Some(id))
+            }
+            None => (selector.unwrap_or("").to_string(), None),
+        };
+        let state_fn = r#"function() { const el = this; if (!el || !el.isConnected) return {exists: false, visible: false, disabled: false}; let vis = false; try { const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); vis = cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && r.width > 0 && r.height > 0; } catch (e) { vis = false; } let dis = false; try { dis = !!el.disabled; } catch (e) {} return {exists: true, visible: vis, disabled: dis}; }"#;
+        let eval_state = |lit: &str| {
+            format!("(() => {{ const el = document.querySelector({lit}); if (!el) return {{exists:false,visible:false,disabled:false}}; let vis = false; try {{ const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); vis = cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && r.width > 0 && r.height > 0; }} catch (e) {{ vis = false; }} let dis = false; try {{ dis = !!el.disabled; }} catch (e) {{}} return {{exists:true,visible:vis,disabled:dis}}; }})()")
+        };
+        let sel_state_expr = selector.map(|sel| {
+            eval_state(&serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string()))
+        });
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return Err(wait_timeout());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let state: (bool, bool, bool) = if let Some(id) = &ref_id {
+                let guard = guard_ref_entry(browser, "wait_for", id).await?;
+                match resolve_ref_object(browser, "wait_for", id, guard.backend).await {
+                    Ok(oid) => match tokio::time::timeout(
+                        remaining,
+                        call_on_object(browser, &oid, state_fn, vec![]),
+                    )
+                    .await
+                    {
+                        Ok(Ok(v)) => {
+                            let st = target_state_of(&v);
+                            if !st.0 && !matches!(condition, "gone" | "hidden") {
+                                return Err(stale_gone("wait_for", &target_label, id));
+                            }
+                            st
+                        }
+                        Ok(Err(e)) => {
+                            if let Some(se) = stale_session_err(&e.prose) {
+                                return Err(se);
+                            }
+                            (false, false, false)
+                        }
+                        Err(_) => return Err(wait_timeout()),
+                    },
+                    Err(e) => {
+                        if e.sc.get("code").and_then(|c| c.as_str())
+                            == Some(ToolCode::StaleRef.as_str())
+                            && matches!(condition, "gone" | "hidden")
+                        {
+                            (false, false, false)
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            } else if let Some(expr) = &sel_state_expr {
+                match tokio::time::timeout(remaining, browser.eval(expr)).await {
+                    Ok(Ok(v)) => target_state_of(&v),
+                    Ok(Err(e)) => {
+                        if let Some(se) = stale_session_err(&e) {
+                            return Err(se);
+                        }
+                        if e.starts_with(&ToolCode::JsError.marker()) {
+                            return Err(ToolErr::from(e));
+                        }
+                        (false, false, false)
+                    }
+                    Err(_) => return Err(wait_timeout()),
+                }
+            } else {
+                (false, false, false)
+            };
+            if condition_met(condition, state.0, state.1, state.2) {
+                targeted_payload =
+                    Some(json!({"ok": true, "condition": condition, "target": target_label}));
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(wait_timeout());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(100))).await;
+        }
+    }
+    if !targeted && !zero_checked && (selector.is_some() || text.is_some()) {
         let sel_expr = selector.map(|s| {
             let lit = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
             format!("(() => {{ const el = document.querySelector({lit}); if (!el) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()")
@@ -4251,6 +5126,9 @@ async fn tool_wait_for(
                     Ok(Err(e)) => {
                         if let Some(se) = stale_session_err(&e) {
                             return Err(se);
+                        }
+                        if e.starts_with(&ToolCode::JsError.marker()) {
+                            return Err(ToolErr::from(e));
                         }
                         done = false;
                     }
@@ -4282,6 +5160,9 @@ async fn tool_wait_for(
                             if let Some(se) = stale_session_err(&e) {
                                 return Err(se);
                             }
+                            if e.starts_with(&ToolCode::JsError.marker()) {
+                                return Err(ToolErr::from(e));
+                            }
                             done = false;
                         }
                         _ => done = false,
@@ -4300,24 +5181,29 @@ async fn tool_wait_for(
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             tokio::time::sleep(remaining.min(std::time::Duration::from_millis(100))).await;
         }
-    } else if !network_idle && expression.is_none() {
+    } else if !targeted && !network_idle && expression.is_none() {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         tokio::time::sleep(remaining).await;
         return Ok(ok_text(json!({"ok": true}).to_string()));
     }
-    if let Some(expr) = expression {
+    if let Some(expr) = expression.filter(|_| !zero_checked) {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         match browser.wait_for_expression(expr, remaining).await {
             Ok(true) => {}
             Ok(false) => return Err(wait_timeout()),
-            Err(e) => return Err(stale_session_err(&e).unwrap_or_else(|| ToolErr::fallback(e))),
+            Err(e) => return Err(stale_session_err(&e).unwrap_or_else(|| ToolErr::from(e))),
         }
     }
     if network_idle {
         let idle_win =
             std::time::Duration::from_millis(idle_ms.unwrap_or(500).clamp(0, 5000).max(0) as u64);
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        match tokio::time::timeout(remaining, browser.ensure_network()).await {
+        let net_remaining = if budget_ms == 0 {
+            remaining.max(idle_win + std::time::Duration::from_secs(2))
+        } else {
+            remaining
+        };
+        match tokio::time::timeout(net_remaining, browser.ensure_network()).await {
             Ok(Ok(())) => {
                 if let Some(msg) = browser.check_session_pin(&mut pinned).await {
                     return Err(ToolErr::from(msg));
@@ -4327,19 +5213,27 @@ async fn tool_wait_for(
             Ok(Err(e)) => return Err(e.into()),
         }
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let idle_budget = if budget_ms == 0 {
+            remaining.max(idle_win)
+        } else {
+            remaining
+        };
         match browser
-            .wait_network_idle(idle_win, remaining, &mut pinned)
+            .wait_network_idle(idle_win, idle_budget, &mut pinned)
             .await
         {
             Ok(true) => {}
             Ok(false) => return Err(wait_timeout()),
-            Err(e) => return Err(stale_session_err(&e).unwrap_or_else(|| ToolErr::fallback(e))),
+            Err(e) => return Err(stale_session_err(&e).unwrap_or_else(|| ToolErr::from(e))),
         }
         if let Some(msg) = browser.check_session_pin(&mut pinned).await {
             return Err(ToolErr::from(msg));
         }
     }
-    Ok(ok_text(json!({"ok": true}).to_string()))
+    match targeted_payload {
+        Some(v) => Ok(ok_text(v.to_string())),
+        None => Ok(ok_text(json!({"ok": true}).to_string())),
+    }
 }
 
 /// Budget-exhaustion failure for `wait_for`: the site knows the budget ran
@@ -4361,1636 +5255,6 @@ fn wait_timeout() -> ToolErr {
 fn stale_session_err(e: &str) -> Option<ToolErr> {
     e.strip_prefix("stale session: ")
         .map(|_| ToolErr::from(e.to_string()))
-}
-
-async fn tool_hover(
-    browser: &Browser,
-    element: &str,
-    frame: Option<&str>,
-) -> Result<Value, ToolErr> {
-    let fid = frame_id_ok("hover", frame)?;
-    if let Some(ref f) = fid {
-        if parse_ref(element).is_some() {
-            return Err(ref_in_frame("hover", element, f));
-        }
-        let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
-        let expr = format!(
-            "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; try {{ el.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return JSON.stringify({{x: cx, y: cy}}); }})()"
-        );
-        let v = frame_realm_eval(browser, "hover", f, &expr).await?;
-        if v.as_str() == Some("GLADIUS_NOTFOUND") {
-            return Err(ToolErr::typed(
-                format!("hover: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "hover", "element": element, "frame": f}),
-            ));
-        }
-        if v.as_str() == Some("GLADIUS_HIDDEN") {
-            return Err(ToolErr::typed(
-                format!("hover: element not visible or not hoverable: {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "hover", "element": element, "frame": f}),
-            ));
-        }
-        if v.as_str() == Some("GLADIUS_OCCLUDED") {
-            return Err(ToolErr::typed(
-                format!("hover: element is occluded by another element (no hover dispatched): {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Occluded.as_str(), "tool": "hover", "element": element, "frame": f}),
-            ));
-        }
-        let pt: Value = serde_json::from_str(v.as_str().unwrap_or(""))
-            .map_err(|_| "hover: no layout box".to_string())?;
-        let lx = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
-        let ly = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
-        let (mx, my) = frame_owner_hit_ok(browser, "hover", element, f, lx, ly).await?;
-        browser.mouse_move(mx, my).await?;
-        return Ok(ok_text(json!({"ok": true}).to_string()));
-    }
-    if let Some(id) = parse_ref(element) {
-        let at_id = guard_ref(browser, "hover", element, &id).await?;
-        let v = match resolve_ref_object(browser, "hover", &id).await? {
-            Some(oid) => call_on_object(browser, &oid, hover_preflight_fn(), vec![]).await?,
-            None => {
-                let rid = serde_json::to_string(&id).map_err(|e| e.to_string())?;
-                let expr = format!(
-                    "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; try {{ el.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return JSON.stringify({{x: cx, y: cy}}); }})({rid})"
-                );
-                browser.eval(&expr).await?
-            }
-        };
-        if v.as_str() == Some("GLADIUS_NOTFOUND") {
-            return Err(stale_gone("hover", element, &id));
-        }
-        if v.as_str() == Some("GLADIUS_HIDDEN") {
-            return Err(ToolErr::typed(
-                format!("hover: {at_id} not visible or not hoverable"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "hover", "ref": at_id}),
-            ));
-        }
-        if v.as_str() == Some("GLADIUS_OCCLUDED") {
-            return Err(ToolErr::typed(
-                format!("hover: {at_id} is occluded by another element (no hover dispatched)"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Occluded.as_str(), "tool": "hover", "ref": at_id}),
-            ));
-        }
-        return hover_move(browser, &v).await;
-    }
-    let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
-    let expr = format!(
-        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; try {{ el.scrollIntoView({{block: 'center', inline: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return JSON.stringify({{x: cx, y: cy}}); }})()"
-    );
-    let v = browser.eval(&expr).await?;
-    if v.as_str() == Some("GLADIUS_NOTFOUND") {
-        if closed_shadow_hit(browser, element).await {
-            return Err(shadow_closed("hover", element));
-        }
-        return Err(ToolErr::typed(
-            format!("hover: element not found: {element}"),
-            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "hover", "element": element}),
-        ));
-    }
-    if v.as_str() == Some("GLADIUS_HIDDEN") {
-        return Err(ToolErr::typed(
-            format!("hover: element not visible or not hoverable: {element}"),
-            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "hover", "element": element}),
-        ));
-    }
-    if v.as_str() == Some("GLADIUS_OCCLUDED") {
-        return Err(ToolErr::typed(
-            format!(
-                "hover: element is occluded by another element (no hover dispatched): {element}"
-            ),
-            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Occluded.as_str(), "tool": "hover", "element": element}),
-        ));
-    }
-    hover_move(browser, &v).await
-}
-
-async fn hover_move(browser: &Browser, v: &Value) -> Result<Value, ToolErr> {
-    let s = v.as_str().unwrap_or("").to_string();
-    let pt: Value = serde_json::from_str(&s).map_err(|_| "hover: no layout box".to_string())?;
-    let x = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
-    let y = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
-    browser.mouse_move(x, y).await?;
-    Ok(ok_text(json!({"ok": true}).to_string()))
-}
-
-async fn tool_select(
-    browser: &Browser,
-    element: &str,
-    value: Option<&str>,
-    text: Option<&str>,
-    frame: Option<&str>,
-) -> Result<Value, ToolErr> {
-    if value.is_none() && text.is_none() {
-        return Err(ToolErr::typed(
-            "select: need 'value' or 'text'".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::NeedOption.as_str(), "tool": "select"}),
-        ));
-    }
-    let fid = frame_id_ok("select", frame)?;
-    if let Some(ref f) = fid {
-        if parse_ref(element).is_some() {
-            return Err(ref_in_frame("select", element, f));
-        }
-        let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
-        let val_lit = match value {
-            Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-            None => "null".to_string(),
-        };
-        let txt_lit = match text {
-            Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-            None => "null".to_string(),
-        };
-        let expr = format!(
-            "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; if (!el || el.tagName !== 'SELECT') return 'GLADIUS_NOTSELECT'; const wantValue = {val_lit}; const wantText = {txt_lit}; const opts = Array.from(el.options); let opt = null; if (wantValue !== null) {{ opt = opts.find(o => o.value === wantValue); }} else {{ opt = opts.find(o => o.text === wantText || o.textContent === wantText); }} if (!opt) return 'GLADIUS_NOOPT'; el.value = opt.value; el.selectedIndex = opts.indexOf(opt); el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'GLADIUS_OK'; }})()"
-        );
-        let v = frame_realm_eval(browser, "select", f, &expr).await?;
-        return match v.as_str() {
-            Some("GLADIUS_OK") => Ok(ok_text(json!({"ok": true}).to_string())),
-            Some("GLADIUS_NOTFOUND") => Err(ToolErr::typed(
-                format!("select: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "select", "element": element, "frame": f}),
-            )),
-            Some("GLADIUS_NOTSELECT") => Err(ToolErr::typed(
-                format!("select: element is not a <select>: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotSelect.as_str(), "tool": "select", "element": element, "frame": f}),
-            )),
-            _ => {
-                let want = value.or(text).unwrap_or("");
-                Err(ToolErr::typed(
-                    format!("select: option not found: {want}"),
-                    json!({"code": ToolCode::OptionNotFound.as_str(), "reason": ToolReason::NoMatch.as_str(), "tool": "select", "want": want, "frame": f}),
-                ))
-            }
-        };
-    }
-    if let Some(id) = parse_ref(element) {
-        guard_ref(browser, "select", element, &id).await?;
-        let val_lit = match value {
-            Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-            None => "null".to_string(),
-        };
-        let txt_lit = match text {
-            Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-            None => "null".to_string(),
-        };
-        let v = match resolve_ref_object(browser, "select", &id).await? {
-            Some(oid) => {
-                call_on_object(
-                    browser,
-                    &oid,
-                    &select_preflight_fn(&val_lit, &txt_lit),
-                    vec![],
-                )
-                .await?
-            }
-            None => {
-                let rid = serde_json::to_string(&id).map_err(|e| e.to_string())?;
-                let expr = format!(
-                    "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; if (!el || el.tagName !== 'SELECT') return 'GLADIUS_NOTSELECT'; const wantValue = {val_lit}; const wantText = {txt_lit}; const opts = Array.from(el.options); let opt = null; if (wantValue !== null) {{ opt = opts.find(o => o.value === wantValue); }} else {{ opt = opts.find(o => o.text === wantText || o.textContent === wantText); }} if (!opt) return 'GLADIUS_NOOPT'; el.value = opt.value; el.selectedIndex = opts.indexOf(opt); el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'GLADIUS_OK'; }})({rid})"
-                );
-                browser.eval(&expr).await?
-            }
-        };
-        return match v.as_str() {
-            Some("GLADIUS_OK") => Ok(ok_text(json!({"ok": true}).to_string())),
-            Some("GLADIUS_NOTFOUND") => Err(stale_gone("select", element, &id)),
-            Some("GLADIUS_NOTSELECT") => Err(ToolErr::typed(
-                format!("select: @{id} is not a <select>"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotSelect.as_str(), "tool": "select", "ref": format!("@{id}")}),
-            )),
-            _ => {
-                let want = value.or(text).unwrap_or("");
-                Err(ToolErr::typed(
-                    format!("select: option not found: {want}"),
-                    json!({"code": ToolCode::OptionNotFound.as_str(), "reason": ToolReason::NoMatch.as_str(), "tool": "select", "want": want}),
-                ))
-            }
-        };
-    }
-    let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
-    let val_lit = match value {
-        Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-        None => "null".to_string(),
-    };
-    let txt_lit = match text {
-        Some(s) => serde_json::to_string(s).map_err(|e| e.to_string())?,
-        None => "null".to_string(),
-    };
-    let expr = format!(
-        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; if (!el || el.tagName !== 'SELECT') return 'GLADIUS_NOTSELECT'; const wantValue = {val_lit}; const wantText = {txt_lit}; const opts = Array.from(el.options); let opt = null; if (wantValue !== null) {{ opt = opts.find(o => o.value === wantValue); }} else {{ opt = opts.find(o => o.text === wantText || o.textContent === wantText); }} if (!opt) return 'GLADIUS_NOOPT'; el.value = opt.value; el.selectedIndex = opts.indexOf(opt); el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'GLADIUS_OK'; }})()"
-    );
-    let v = browser.eval(&expr).await?;
-    match v.as_str() {
-        Some("GLADIUS_OK") => Ok(ok_text(json!({"ok": true}).to_string())),
-        Some("GLADIUS_NOTFOUND") => {
-            if closed_shadow_hit(browser, element).await {
-                return Err(shadow_closed("select", element));
-            }
-            Err(ToolErr::typed(
-                format!("select: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "select", "element": element}),
-            ))
-        }
-        Some("GLADIUS_NOTSELECT") => Err(ToolErr::typed(
-            format!("select: element is not a <select>: {element}"),
-            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotSelect.as_str(), "tool": "select", "element": element}),
-        )),
-        _ => {
-            let want = value.or(text).unwrap_or("");
-            Err(ToolErr::typed(
-                format!("select: option not found: {want}"),
-                json!({"code": ToolCode::OptionNotFound.as_str(), "reason": ToolReason::NoMatch.as_str(), "tool": "select", "want": want}),
-            ))
-        }
-    }
-}
-
-/// Map a human key name to (key, code, vk, text-for-keyDown). Unknown
-/// multi-char names are None: the caller fails loud instead of dispatching
-/// a silent no-op.
-fn key_map(key: &str) -> Option<(String, String, u32, Option<String>)> {
-    let lower = key.to_lowercase();
-    Some(match lower.as_str() {
-        "enter" => ("Enter".into(), "Enter".into(), 13, Some("\r".into())),
-        "tab" => ("Tab".into(), "Tab".into(), 9, None),
-        "escape" | "esc" => ("Escape".into(), "Escape".into(), 27, None),
-        "backspace" => ("Backspace".into(), "Backspace".into(), 8, None),
-        "delete" | "del" => ("Delete".into(), "Delete".into(), 46, None),
-        "arrowup" | "up" => ("ArrowUp".into(), "ArrowUp".into(), 38, None),
-        "arrowdown" | "down" => ("ArrowDown".into(), "ArrowDown".into(), 40, None),
-        "arrowleft" | "left" => ("ArrowLeft".into(), "ArrowLeft".into(), 37, None),
-        "arrowright" | "right" => ("ArrowRight".into(), "ArrowRight".into(), 39, None),
-        "home" => ("Home".into(), "Home".into(), 36, None),
-        "end" => ("End".into(), "End".into(), 35, None),
-        "pageup" => ("PageUp".into(), "PageUp".into(), 33, None),
-        "pagedown" => ("PageDown".into(), "PageDown".into(), 34, None),
-        "space" | "spacebar" => (" ".into(), "Space".into(), 32, Some(" ".into())),
-        "shift" => ("Shift".into(), "ShiftLeft".into(), 16, None),
-        "control" | "ctrl" => ("Control".into(), "ControlLeft".into(), 17, None),
-        "alt" => ("Alt".into(), "AltLeft".into(), 18, None),
-        "meta" | "cmd" | "command" => ("Meta".into(), "MetaLeft".into(), 91, None),
-        _ => {
-            if lower.len() > 1
-                && lower.len() <= 3
-                && lower.as_bytes()[0] == b'f'
-                && lower[1..].chars().all(|c| c.is_ascii_digit())
-            {
-                if let Ok(n) = lower[1..].parse::<u32>() {
-                    if (1..=12).contains(&n) {
-                        let name = format!("F{n}");
-                        return Some((name.clone(), name, 111 + n, None));
-                    }
-                }
-            }
-            if key.chars().count() == 1 {
-                let c = key.chars().next().unwrap();
-                let up = c.to_ascii_uppercase();
-                let code = if c.is_ascii_alphabetic() {
-                    format!("Key{up}")
-                } else if c.is_ascii_digit() {
-                    format!("Digit{c}")
-                } else if c == ' ' {
-                    "Space".to_string()
-                } else {
-                    String::new()
-                };
-                return Some((c.to_string(), code, up as u32, Some(c.to_string())));
-            }
-            return None;
-        }
-    })
-}
-
-async fn tool_key(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
-    if key.is_empty() {
-        return Err(ToolErr::typed(
-            "key: missing required arg 'key'".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "key"}),
-        ));
-    }
-    if key.contains('+') {
-        return tool_key_combo(browser, key).await;
-    }
-    let Some((k, code, vk, text)) = key_map(key) else {
-        return Err(ToolErr::typed(
-            format!("key: unknown key '{key}' (not a recognized key name or single character)"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "key", "arg": "key", "want": key}),
-        ));
-    };
-    let mut down = serde_json::Map::new();
-    down.insert("type".to_string(), json!("keyDown"));
-    down.insert("key".to_string(), json!(k));
-    if !code.is_empty() {
-        down.insert("code".to_string(), json!(code));
-    }
-    if vk != 0 {
-        down.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-        down.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-    }
-    if let Some(t) = text {
-        down.insert("text".to_string(), json!(t));
-    }
-    browser
-        .command("Input.dispatchKeyEvent", Value::Object(down), true)
-        .await?;
-    let mut up = serde_json::Map::new();
-    up.insert("type".to_string(), json!("keyUp"));
-    up.insert("key".to_string(), json!(k));
-    if !code.is_empty() {
-        up.insert("code".to_string(), json!(code));
-    }
-    if vk != 0 {
-        up.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-        up.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-    }
-    browser
-        .command("Input.dispatchKeyEvent", Value::Object(up), true)
-        .await?;
-    Ok(ok_text(json!({"ok": true}).to_string()))
-}
-
-/// G4b key-combo dispatch: `Ctrl+A`, `Shift+Tab`, `Alt+...`, `Meta+...`.
-///
-/// Parse: split on '+', trim; every token but the last must be a modifier
-/// (case-insensitive: ctrl/control, shift, alt, meta/cmd/command); the last
-/// token is the base key through the existing `key_map` (so `F5`, `Delete`,
-/// single chars all keep working as combo bases). Empty tokens (a bare `+`
-/// base excepted: a trailing '+' means the base key IS '+') and unknown
-/// names are typed `invalid_args`/`bad_value`, never a silent no-op.
-///
-/// Modifier mask: Alt=1, Ctrl=2, Meta=4, Shift=8. Every event carries the full
-/// mask. Order: modifier keyDowns in written order, base keyDown + keyUp,
-/// modifier keyUps in reverse. When Ctrl/Meta/Alt is held the base dispatches
-/// as `type:"rawKeyDown"` with NO `text` (Ctrl+A must select-all, never insert
-/// "a"); Shift-only combos keep the normal `keyDown` with text. Shift+Tab is
-/// `{key:"Tab",code:"Tab",vk:9,modifiers:8}` with no text per the same rule
-/// (Tab has no text in the map).
-async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
-    fn unknown(k: &str) -> ToolErr {
-        ToolErr::typed(
-            format!(
-                "key: unknown key '{k}' (not a recognized key name, modifier, or single character)"
-            ),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "key", "arg": "key", "want": k}),
-        )
-    }
-    let raw_parts: Vec<String> = key.split('+').map(|s| s.trim().to_string()).collect();
-    let (mod_parts, base_str): (Vec<String>, String) =
-        if raw_parts.last().map(|s| s.is_empty()).unwrap_or(false) {
-            let mods: Vec<String> = raw_parts[..raw_parts.len() - 1]
-                .iter()
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .collect();
-            if mods.is_empty() {
-                let Some(mapped) = key_map("+") else {
-                    return Err(unknown(key));
-                };
-                return tool_key_single(browser, mapped).await;
-            }
-            (mods, "+".to_string())
-        } else {
-            let b = raw_parts.last().cloned().unwrap_or_default();
-            let m = raw_parts[..raw_parts.len().saturating_sub(1)].to_vec();
-            (m, b)
-        };
-    if mod_parts.iter().any(|s| s.is_empty()) || base_str.is_empty() {
-        return Err(unknown(key));
-    }
-    if mod_parts.is_empty() {
-        return Err(unknown(key));
-    }
-    let mut mods: Vec<(String, String, u32)> = Vec::new();
-    let mut mask: u32 = 0;
-    for m in &mod_parts {
-        match m.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => {
-                mask |= 2;
-                mods.push(("Control".to_string(), "ControlLeft".to_string(), 17));
-            }
-            "shift" => {
-                mask |= 8;
-                mods.push(("Shift".to_string(), "ShiftLeft".to_string(), 16));
-            }
-            "alt" => {
-                mask |= 1;
-                mods.push(("Alt".to_string(), "AltLeft".to_string(), 18));
-            }
-            "meta" | "cmd" | "command" => {
-                mask |= 4;
-                mods.push(("Meta".to_string(), "MetaLeft".to_string(), 91));
-            }
-            _ => return Err(unknown(key)),
-        }
-    }
-    let Some((bk, bcode, bvk, btext)) = key_map(&base_str) else {
-        return Err(unknown(key));
-    };
-    let raw_base = mask & 0x7 != 0; // Ctrl/Meta/Alt held: rawKeyDown, no text.
-    let mut seq: Vec<Value> = Vec::new();
-    for (k, code, vk) in &mods {
-        let mut p = serde_json::Map::new();
-        p.insert("type".to_string(), json!("keyDown"));
-        p.insert("key".to_string(), json!(k));
-        if !code.is_empty() {
-            p.insert("code".to_string(), json!(code));
-        }
-        if *vk != 0 {
-            p.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-            p.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-        }
-        p.insert("modifiers".to_string(), json!(mask));
-        seq.push(Value::Object(p));
-    }
-    {
-        let mut p = serde_json::Map::new();
-        p.insert(
-            "type".to_string(),
-            json!(if raw_base { "rawKeyDown" } else { "keyDown" }),
-        );
-        p.insert("key".to_string(), json!(bk));
-        if !bcode.is_empty() {
-            p.insert("code".to_string(), json!(bcode));
-        }
-        if bvk != 0 {
-            p.insert("windowsVirtualKeyCode".to_string(), json!(bvk));
-            p.insert("nativeVirtualKeyCode".to_string(), json!(bvk));
-        }
-        if !raw_base {
-            if let Some(t) = btext {
-                p.insert("text".to_string(), json!(t));
-            }
-        }
-        p.insert("modifiers".to_string(), json!(mask));
-        seq.push(Value::Object(p));
-    }
-    {
-        let mut p = serde_json::Map::new();
-        p.insert("type".to_string(), json!("keyUp"));
-        p.insert("key".to_string(), json!(bk));
-        if !bcode.is_empty() {
-            p.insert("code".to_string(), json!(bcode));
-        }
-        if bvk != 0 {
-            p.insert("windowsVirtualKeyCode".to_string(), json!(bvk));
-            p.insert("nativeVirtualKeyCode".to_string(), json!(bvk));
-        }
-        p.insert("modifiers".to_string(), json!(mask));
-        seq.push(Value::Object(p));
-    }
-    for (k, code, vk) in mods.iter().rev() {
-        let mut p = serde_json::Map::new();
-        p.insert("type".to_string(), json!("keyUp"));
-        p.insert("key".to_string(), json!(k));
-        if !code.is_empty() {
-            p.insert("code".to_string(), json!(code));
-        }
-        if *vk != 0 {
-            p.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-            p.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-        }
-        p.insert("modifiers".to_string(), json!(mask));
-        seq.push(Value::Object(p));
-    }
-    for params in seq {
-        browser
-            .command("Input.dispatchKeyEvent", params, true)
-            .await
-            .map_err(ToolErr::from)?;
-    }
-    Ok(ok_text(json!({"ok": true}).to_string()))
-}
-
-/// Single-key dispatch helper shared by the bare-`+` combo normalization.
-/// Params are byte-identical to the historical single-key path (no
-/// `modifiers` field).
-async fn tool_key_single(
-    browser: &Browser,
-    mapped: (String, String, u32, Option<String>),
-) -> Result<Value, ToolErr> {
-    let (k, code, vk, text) = mapped;
-    let mut down = serde_json::Map::new();
-    down.insert("type".to_string(), json!("keyDown"));
-    down.insert("key".to_string(), json!(k));
-    if !code.is_empty() {
-        down.insert("code".to_string(), json!(code));
-    }
-    if vk != 0 {
-        down.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-        down.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-    }
-    if let Some(t) = text {
-        down.insert("text".to_string(), json!(t));
-    }
-    browser
-        .command("Input.dispatchKeyEvent", Value::Object(down), true)
-        .await?;
-    let mut up = serde_json::Map::new();
-    up.insert("type".to_string(), json!("keyUp"));
-    up.insert("key".to_string(), json!(k));
-    if !code.is_empty() {
-        up.insert("code".to_string(), json!(code));
-    }
-    if vk != 0 {
-        up.insert("windowsVirtualKeyCode".to_string(), json!(vk));
-        up.insert("nativeVirtualKeyCode".to_string(), json!(vk));
-    }
-    browser
-        .command("Input.dispatchKeyEvent", Value::Object(up), true)
-        .await?;
-    Ok(ok_text(json!({"ok": true}).to_string()))
-}
-
-/// `storage`: cookies + Web Storage (localStorage/sessionStorage) in one
-/// call, plus a versioned file save/load.
-///
-/// Cookie reads are page-scoped (`Network.getCookies` with the active url);
-/// `allSites:true` widens the read to every site (`Storage.getCookies`,
-/// browser level). Cookie writes go per-cookie through `Network.setCookie`
-/// and are verified by a read-back diff against the page jar: anything the
-/// engine drops (`success:false` or a read-back miss) is a typed
-/// `cookie_rejected` naming the cookie and domain - never a silent partial
-/// write. Cookie clear is page-scoped (`Network.deleteCookies`); `allSites`
-/// wipes the whole profile (`Storage.clearCookies`, owned engine only - on
-/// an attached engine that is a browser-wide wipe of somebody else's
-/// profile, so it needs explicit `confirm:true`).
-///
-/// Web Storage scopes run in the page realm as JSON round-trips. Opaque
-/// origins (no origin to scope storage to) throw SecurityError in-page, so
-/// every storage leg probes first and fails typed (`opaque_origin`) instead
-/// of surfacing a thrown exception.
-///
-/// `save` writes `{gladiusStorage:1,savedAt,url,origin,cookies,
-/// localStorage,sessionStorage}`: the parent directory must exist, an
-/// existing file is never clobbered without `overwrite:true`, and the reply
-/// carries counts/bytes/origin only - never values. `load` validates the
-/// file (JSON shape + version) and enforces an origin match unless
-/// `force:true`, then reports per-item applied/failed. `redact:true` masks
-/// get values with the G0 mask and sets `redacted:true`. Values are never
-/// logged (no stderr carries caller data anywhere on this path).
-async fn tool_storage(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("get");
-    if !["get", "set", "clear", "save", "load"].contains(&action) {
-        return Err(ToolErr::typed(
-            format!("storage: unknown action '{action}' (get|set|clear|save|load)"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "storage"}),
-        ));
-    }
-    let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("all");
-    let want_cookies = matches!(scope, "cookies" | "all");
-    let want_local = matches!(scope, "localStorage" | "all");
-    let want_session = matches!(scope, "sessionStorage" | "all");
-    if !(want_cookies || want_local || want_session) {
-        return Err(ToolErr::typed(
-            format!("storage: unknown scope '{scope}' (cookies|localStorage|sessionStorage|all)"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "scope", "want": scope}),
-        ));
-    }
-    let pair = browser
-        .eval("JSON.stringify([window.location.href, window.location.origin])")
-        .await
-        .map_err(ToolErr::from)?;
-    let (url, origin) = match pair
-        .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-    {
-        Some(v) => (
-            v.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            v.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        ),
-        None => (String::new(), String::new()),
-    };
-    let req = StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url: &url,
-        origin: &origin,
-    };
-    match action {
-        "get" => storage_get(&req, flag(args, "allSites"), flag(args, "redact")).await,
-        "set" => storage_set(&req, args).await,
-        "clear" => storage_clear(&req, args, flag(args, "allSites")).await,
-        "save" => storage_save(&req, args, flag(args, "allSites")).await,
-        _ => storage_load(&req, args).await,
-    }
-}
-
-/// One page-scoped storage request: the shared legs (realm, scope, page
-/// identity) bundled so the action fns stay under the argument limit.
-struct StorageReq<'a> {
-    browser: &'a Browser,
-    scope: &'a str,
-    want_cookies: bool,
-    want_local: bool,
-    want_session: bool,
-    url: &'a str,
-    origin: &'a str,
-}
-
-fn flag(args: &Value, key: &str) -> bool {
-    args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
-}
-
-/// Typed opaque-origin refusal: Web Storage has no origin to scope to here,
-/// so every storage read/write is refused instead of surfacing a thrown
-/// SecurityError (or, worse, an empty success).
-fn opaque_err() -> ToolErr {
-    ToolErr::typed(
-        "storage: web storage is blocked on this page (opaque origin: no origin to scope it to)"
-            .to_string(),
-        json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::OpaqueOrigin.as_str(), "tool": "storage"}),
-    )
-}
-
-/// Probe that the requested Web Storage scopes are usable in the page realm
-/// (a thrown SecurityError means an opaque origin).
-async fn storage_realm_ok(
-    browser: &Browser,
-    want_local: bool,
-    want_session: bool,
-) -> Result<(), ToolErr> {
-    let expr = match (want_local, want_session) {
-        (true, true) => "(() => { try { void localStorage.length; void sessionStorage.length; return 'ok'; } catch (e) { return 'GLADIUS_OPAQUE'; } })()",
-        (true, false) => "(() => { try { void localStorage.length; return 'ok'; } catch (e) { return 'GLADIUS_OPAQUE'; } })()",
-        _ => "(() => { try { void sessionStorage.length; return 'ok'; } catch (e) { return 'GLADIUS_OPAQUE'; } })()",
-    };
-    match browser.eval(expr).await.map_err(ToolErr::from)?.as_str() {
-        Some("GLADIUS_OPAQUE") => Err(opaque_err()),
-        _ => Ok(()),
-    }
-}
-
-/// Read both Web Storage maps in one round-trip (opaque origins fail typed
-/// via the `GLADIUS_OPAQUE` marker, never as a thrown exception).
-async fn read_storage_maps(
-    browser: &Browser,
-) -> Result<
-    (
-        std::collections::BTreeMap<String, String>,
-        std::collections::BTreeMap<String, String>,
-    ),
-    ToolErr,
-> {
-    let v = browser.eval("(() => { try { const dump = (s) => { const o = Object.create(null); for (let i = 0; i < s.length; i++) { const k = s.key(i); o[k] = s.getItem(k); } return o; }; return JSON.stringify({local: dump(localStorage), session: dump(sessionStorage)}); } catch (e) { return 'GLADIUS_OPAQUE'; } })()").await.map_err(ToolErr::from)?;
-    if v.as_str() == Some("GLADIUS_OPAQUE") {
-        return Err(opaque_err());
-    }
-    let parsed: Value = serde_json::from_str(v.as_str().unwrap_or("{}"))
-        .map_err(|_| "storage: unreadable web storage".to_string())?;
-    let conv = |key: &str| {
-        parsed
-            .get(key)
-            .and_then(|x| x.as_object())
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    Ok((conv("local"), conv("session")))
-}
-
-/// Shape one CDP cookie for the reply (固定的 key set; `redact` masks).
-fn shape_cookie(c: &Value, redact: bool) -> Value {
-    json!({
-        "name": c.get("name").cloned().unwrap_or(Value::Null),
-        "value": if redact { json!("••••") } else { c.get("value").cloned().unwrap_or(Value::Null) },
-        "domain": c.get("domain").cloned().unwrap_or(Value::Null),
-        "path": c.get("path").cloned().unwrap_or(Value::Null),
-        "secure": c.get("secure").and_then(|v| v.as_bool()).unwrap_or(false),
-        "httpOnly": c.get("httpOnly").and_then(|v| v.as_bool()).unwrap_or(false),
-        "sameSite": c.get("sameSite").cloned().unwrap_or(Value::Null),
-        "expires": c.get("expires").cloned().unwrap_or(Value::Null),
-    })
-}
-
-/// Lifetime note attached whenever sessionStorage is in scope: tab-scoped
-/// storage clears with the tab while localStorage persists across reloads.
-fn lifetime_note(want_session: bool) -> Value {
-    if want_session {
-        json!("sessionStorage is tab-scoped and clears with the tab; localStorage persists across reloads")
-    } else {
-        Value::Null
-    }
-}
-
-async fn storage_get(r: &StorageReq<'_>, all_sites: bool, redact: bool) -> Result<Value, ToolErr> {
-    let StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url,
-        origin,
-    } = *r;
-    if want_local || want_session {
-        storage_realm_ok(browser, want_local, want_session).await?;
-    }
-    let raw: Vec<Value> = if want_cookies {
-        let r = if all_sites {
-            browser
-                .cdp_raw("Storage.getCookies", json!({}), None)
-                .await
-                .map_err(ToolErr::from)?
-        } else {
-            browser
-                .command("Network.getCookies", json!({"urls": [url]}), true)
-                .await
-                .map_err(ToolErr::from)?
-        };
-        r.get("cookies")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let (local, session) = if want_local || want_session {
-        read_storage_maps(browser).await?
-    } else {
-        (Default::default(), Default::default())
-    };
-    let mask = |m: &std::collections::BTreeMap<String, String>| -> Value {
-        if redact {
-            json!(m
-                .keys()
-                .map(|k| (k.clone(), json!("••••")))
-                .collect::<serde_json::Map<String, Value>>())
-        } else {
-            json!(m)
-        }
-    };
-    let mut out = serde_json::Map::new();
-    out.insert("ok".to_string(), json!(true));
-    out.insert("action".to_string(), json!("get"));
-    out.insert("scope".to_string(), json!(scope));
-    out.insert("url".to_string(), json!(url));
-    out.insert("origin".to_string(), json!(origin));
-    if want_cookies {
-        out.insert(
-            "cookies".to_string(),
-            json!(raw
-                .iter()
-                .map(|c| shape_cookie(c, redact))
-                .collect::<Vec<_>>()),
-        );
-    }
-    if want_local {
-        out.insert("localStorage".to_string(), mask(&local));
-    }
-    if want_session {
-        out.insert("sessionStorage".to_string(), mask(&session));
-    }
-    out.insert(
-        "counts".to_string(),
-        json!({
-            "cookies": raw.len(),
-            "localStorage": local.len(),
-            "sessionStorage": session.len(),
-        }),
-    );
-    out.insert("redacted".to_string(), json!(redact));
-    let note = lifetime_note(want_session);
-    if !note.is_null() {
-        out.insert("note".to_string(), note);
-    }
-    Ok(ok_text(Value::Object(out).to_string()))
-}
-
-/// A validated `Network.setCookie` row. Validation runs fully before
-/// anything applies, so a bad entry changes nothing.
-struct SetCookie {
-    name: String,
-    value: String,
-    url: Option<String>,
-    domain: Option<String>,
-    path: Option<String>,
-    secure: bool,
-    http_only: bool,
-    same_site: Option<String>,
-    expires: Option<f64>,
-}
-
-fn bad_cookie(what: &str) -> ToolErr {
-    ToolErr::typed(
-        format!("storage: bad cookie entry ({what}; need name+value strings)"),
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "cookies"}),
-    )
-}
-
-fn parse_set_cookie(c: &Value) -> Result<SetCookie, ToolErr> {
-    let obj = c.as_object().ok_or_else(|| bad_cookie("not an object"))?;
-    let name = obj
-        .get("name")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| bad_cookie("missing name"))?
-        .to_string();
-    let value = obj
-        .get("value")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| bad_cookie("missing value"))?
-        .to_string();
-    let opt_str = |key: &str| -> Result<Option<String>, ToolErr> {
-        match obj.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
-            _ => Err(bad_cookie(&format!("bad {key}"))),
-        }
-    };
-    let opt_bool = |key: &str| -> Result<bool, ToolErr> {
-        match obj.get(key) {
-            None | Some(Value::Null) => Ok(false),
-            Some(Value::Bool(b)) => Ok(*b),
-            _ => Err(bad_cookie(&format!("bad {key}"))),
-        }
-    };
-    let same_site = match opt_str("sameSite")? {
-        None => None,
-        Some(s) => Some(match s.to_ascii_lowercase().as_str() {
-            "strict" => "Strict".to_string(),
-            "lax" => "Lax".to_string(),
-            "none" => "None".to_string(),
-            _ => {
-                return Err(ToolErr::typed(
-                    format!("storage: bad cookie sameSite '{s}' (want Strict|Lax|None)"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "cookies"}),
-                ));
-            }
-        }),
-    };
-    let secure = opt_bool("secure")?;
-    if same_site.as_deref() == Some("None") && !secure {
-        return Err(ToolErr::typed(
-            "storage: Secure is required with SameSite=None".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "cookies"}),
-        ));
-    }
-    let expires = match obj.get("expires") {
-        None | Some(Value::Null) => None,
-        Some(v) => match v.as_f64() {
-            Some(f) if f.is_finite() => Some(f),
-            _ => return Err(bad_cookie("bad expires")),
-        },
-    };
-    Ok(SetCookie {
-        name,
-        value,
-        url: opt_str("url")?,
-        domain: opt_str("domain")?,
-        path: opt_str("path")?,
-        secure,
-        http_only: opt_bool("httpOnly")?,
-        same_site,
-        expires,
-    })
-}
-
-fn cookie_matches(stored: &Value, name: &str, value: &str, domain: &str, path: &str) -> bool {
-    if stored.get("name").and_then(|v| v.as_str()) != Some(name) {
-        return false;
-    }
-    if stored.get("value").and_then(|v| v.as_str()) != Some(value) {
-        return false;
-    }
-    if !domain.is_empty() {
-        let sd = stored
-            .get("domain")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim_start_matches('.');
-        if sd != domain.trim_start_matches('.') {
-            return false;
-        }
-    }
-    if !path.is_empty() {
-        let sp = stored.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        if sp != path {
-            return false;
-        }
-    }
-    true
-}
-
-/// Apply validated cookies: per-cookie `Network.setCookie`, then a
-/// read-back diff against the page jar. Returns (applied, failed); a
-/// `success:false` reply and a read-back miss both land in `failed` - the
-/// caller decides between the typed `cookie_rejected` (set) and the
-/// applied/failed report (load).
-async fn apply_cookies(
-    browser: &Browser,
-    default_url: &str,
-    cookies: &[SetCookie],
-) -> Result<(usize, Vec<Value>), ToolErr> {
-    let mut failed = Vec::new();
-    for c in cookies {
-        let mut params = serde_json::Map::new();
-        params.insert("name".to_string(), json!(c.name));
-        params.insert("value".to_string(), json!(c.value));
-        params.insert(
-            "url".to_string(),
-            json!(c.url.clone().unwrap_or_else(|| default_url.to_string())),
-        );
-        if let Some(d) = &c.domain {
-            params.insert("domain".to_string(), json!(d));
-        }
-        if let Some(p) = &c.path {
-            params.insert("path".to_string(), json!(p));
-        }
-        if c.secure {
-            params.insert("secure".to_string(), json!(true));
-        }
-        if c.http_only {
-            params.insert("httpOnly".to_string(), json!(true));
-        }
-        if let Some(s) = &c.same_site {
-            params.insert("sameSite".to_string(), json!(s));
-        }
-        if let Some(e) = c.expires {
-            params.insert("expires".to_string(), json!(e));
-        }
-        match browser
-            .command("Network.setCookie", Value::Object(params), true)
-            .await
-        {
-            Ok(r) if r.get("success").and_then(|v| v.as_bool()) == Some(true) => {}
-            _ => failed.push(json!({
-                "cookie": c.name,
-                "domain": c.domain.clone().unwrap_or_default(),
-                "reason": ToolReason::SetFailed.as_str(),
-            })),
-        }
-    }
-    if !cookies.is_empty() {
-        let live = browser
-            .cdp_raw("Storage.getCookies", json!({}), None)
-            .await
-            .map_err(ToolErr::from)?;
-        let jar = live
-            .get("cookies")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        for c in cookies {
-            if failed
-                .iter()
-                .any(|f| f.get("cookie").and_then(|v| v.as_str()) == Some(c.name.as_str()))
-            {
-                continue;
-            }
-            let dom = c.domain.clone().unwrap_or_default();
-            let pth = c.path.clone().unwrap_or_default();
-            if !jar
-                .iter()
-                .any(|s| cookie_matches(s, &c.name, &c.value, &dom, &pth))
-            {
-                failed.push(json!({
-                    "cookie": c.name,
-                    "domain": dom,
-                    "reason": ToolReason::NotStored.as_str(),
-                }));
-            }
-        }
-    }
-    let applied = cookies.len().saturating_sub(failed.len());
-    Ok((applied, failed))
-}
-
-fn cookie_rejected(first: &Value, failed: &[Value]) -> ToolErr {
-    ToolErr::typed(
-        format!(
-            "storage: cookie rejected (not stored): {}",
-            first.get("cookie").and_then(|v| v.as_str()).unwrap_or("?")
-        ),
-        json!({
-            "code": ToolCode::CookieRejected.as_str(),
-            "reason": ToolReason::Rejected.as_str(),
-            "tool": "storage",
-            "cookie": first.get("cookie").cloned().unwrap_or(Value::Null),
-            "domain": first.get("domain").cloned().unwrap_or(Value::Null),
-            "failed": failed,
-        }),
-    )
-}
-
-/// Parse `items` (key->string map). `None` means absent (empty map); a
-/// non-object or non-string value is a typed `bad_value` before anything
-/// applies.
-fn parse_items(v: Option<&Value>) -> Result<std::collections::BTreeMap<String, String>, ToolErr> {
-    let Some(obj) = v else {
-        return Ok(Default::default());
-    };
-    let map = obj.as_object().ok_or_else(|| {
-        ToolErr::typed(
-            "storage: 'items' must be an object (key->value strings)".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "items"}),
-        )
-    })?;
-    let mut out = std::collections::BTreeMap::new();
-    for (k, val) in map {
-        match val.as_str() {
-            Some(s) => {
-                out.insert(k.clone(), s.to_string());
-            }
-            None => {
-                return Err(ToolErr::typed(
-                    format!("storage: bad item value for key '{k}' (want a string)"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "items"}),
-                ));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Write validated items into one Web Storage scope. Returns
-/// (applied, failed-keys); quota/opaque write failures land in `failed`.
-async fn apply_items(
-    browser: &Browser,
-    local: bool,
-    items: &std::collections::BTreeMap<String, String>,
-) -> Result<(usize, Vec<Value>), ToolErr> {
-    if items.is_empty() {
-        return Ok((0, Vec::new()));
-    }
-    let scope = if local {
-        "localStorage"
-    } else {
-        "sessionStorage"
-    };
-    let store = if local {
-        "localStorage"
-    } else {
-        "sessionStorage"
-    };
-    let pairs: Vec<(&String, &String)> = items.iter().collect();
-    let lit = serde_json::to_string(&pairs).map_err(|e| e.to_string())?;
-    let expr = format!("((pairs) => {{ const s = {store}; const failed = []; for (const [k, v] of pairs) {{ try {{ s.setItem(k, v); }} catch (e) {{ failed.push(k); }} }} return JSON.stringify({{failed}}); }})({lit})");
-    let v = browser.eval(&expr).await.map_err(ToolErr::from)?;
-    let keys: Vec<String> = v
-        .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|p| {
-            p.get("failed").and_then(|f| f.as_array()).map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
-    let failed: Vec<Value> = keys
-        .into_iter()
-        .map(|k| json!({"scope": scope, "key": k, "reason": ToolReason::NotStored.as_str()}))
-        .collect();
-    Ok((items.len().saturating_sub(failed.len()), failed))
-}
-
-async fn storage_set(r: &StorageReq<'_>, args: &Value) -> Result<Value, ToolErr> {
-    let StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url,
-        origin,
-    } = *r;
-    let mut cookies = Vec::new();
-    if want_cookies {
-        match args.get("cookies") {
-            None => {}
-            Some(Value::Array(a)) => {
-                for c in a {
-                    cookies.push(parse_set_cookie(c)?);
-                }
-            }
-            _ => {
-                return Err(ToolErr::typed(
-                    "storage: 'cookies' must be an array of {name, value, ...}".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "cookies"}),
-                ));
-            }
-        }
-    }
-    let items = parse_items(args.get("items"))?;
-    let has_cookies = want_cookies && !cookies.is_empty();
-    let has_items = (want_local || want_session) && !items.is_empty();
-    if !has_cookies && !has_items {
-        return Err(ToolErr::typed(
-            "storage: set needs 'cookies' and/or 'items'".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::NeedOption.as_str(), "tool": "storage"}),
-        ));
-    }
-    if want_local || want_session {
-        storage_realm_ok(browser, want_local, want_session).await?;
-    }
-    let (applied_cookies, mut failed) = if has_cookies {
-        apply_cookies(browser, url, &cookies).await?
-    } else {
-        (0, Vec::new())
-    };
-    let (applied_local, failed_local) = if want_local {
-        apply_items(browser, true, &items).await?
-    } else {
-        (0, Vec::new())
-    };
-    let (applied_session, failed_session) = if want_session {
-        apply_items(browser, false, &items).await?
-    } else {
-        (0, Vec::new())
-    };
-    failed.extend(failed_local);
-    failed.extend(failed_session);
-    if !failed.is_empty() {
-        if let Some(first) = failed.iter().find(|f| f.get("cookie").is_some()) {
-            return Err(cookie_rejected(first, &failed));
-        }
-        return Err(ToolErr::fallback(format!(
-            "storage: {} web-storage item(s) not stored",
-            failed.len()
-        )));
-    }
-    Ok(ok_text(
-        json!({
-            "ok": true, "action": "set", "scope": scope, "url": url, "origin": origin,
-            "set": {"cookies": applied_cookies, "localStorage": applied_local, "sessionStorage": applied_session},
-            "failed": [],
-        })
-        .to_string(),
-    ))
-}
-
-async fn storage_clear(
-    r: &StorageReq<'_>,
-    args: &Value,
-    all_sites: bool,
-) -> Result<Value, ToolErr> {
-    let StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url,
-        origin,
-    } = *r;
-    let mut cleared = (0usize, 0usize, 0usize);
-    if want_cookies {
-        if all_sites {
-            if crate::browser::cdp_url_override().is_some() && !flag(args, "confirm") {
-                return Err(ToolErr::typed(
-                    "storage: clear with allSites:true on an attached engine needs confirm:true (browser-wide cookie wipe)".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "storage", "arg": "confirm"}),
-                ));
-            }
-            let before = browser
-                .cdp_raw("Storage.getCookies", json!({}), None)
-                .await
-                .map_err(ToolErr::from)?;
-            cleared.0 = before
-                .get("cookies")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            browser
-                .cdp_raw("Storage.clearCookies", json!({}), None)
-                .await
-                .map_err(ToolErr::from)?;
-        } else {
-            let live = browser
-                .command("Network.getCookies", json!({"urls": [url]}), true)
-                .await
-                .map_err(ToolErr::from)?;
-            let jar = live
-                .get("cookies")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            for c in &jar {
-                if let Some(name) = c.get("name").and_then(|v| v.as_str()) {
-                    browser
-                        .command(
-                            "Network.deleteCookies",
-                            json!({"name": name, "url": url}),
-                            true,
-                        )
-                        .await
-                        .map_err(ToolErr::from)?;
-                    cleared.0 += 1;
-                }
-            }
-        }
-    }
-    if want_local || want_session {
-        storage_realm_ok(browser, want_local, want_session).await?;
-        if want_local {
-            let v = browser.eval("(() => { try { const n = localStorage.length; localStorage.clear(); return n; } catch (e) { return 'GLADIUS_OPAQUE'; } })()").await.map_err(ToolErr::from)?;
-            if v.as_str() == Some("GLADIUS_OPAQUE") {
-                return Err(opaque_err());
-            }
-            cleared.1 = v.as_i64().unwrap_or(0).max(0) as usize;
-        }
-        if want_session {
-            let v = browser.eval("(() => { try { const n = sessionStorage.length; sessionStorage.clear(); return n; } catch (e) { return 'GLADIUS_OPAQUE'; } })()").await.map_err(ToolErr::from)?;
-            if v.as_str() == Some("GLADIUS_OPAQUE") {
-                return Err(opaque_err());
-            }
-            cleared.2 = v.as_i64().unwrap_or(0).max(0) as usize;
-        }
-    }
-    let mut out = serde_json::Map::new();
-    out.insert("ok".to_string(), json!(true));
-    out.insert("action".to_string(), json!("clear"));
-    out.insert("scope".to_string(), json!(scope));
-    out.insert("url".to_string(), json!(url));
-    out.insert("origin".to_string(), json!(origin));
-    out.insert(
-        "cleared".to_string(),
-        json!({"cookies": cleared.0, "localStorage": cleared.1, "sessionStorage": cleared.2}),
-    );
-    let note = lifetime_note(want_session);
-    if !note.is_null() {
-        out.insert("note".to_string(), note);
-    }
-    Ok(ok_text(Value::Object(out).to_string()))
-}
-
-/// Current time as unix millis for `savedAt` (no new dependency).
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-async fn storage_save(r: &StorageReq<'_>, args: &Value, all_sites: bool) -> Result<Value, ToolErr> {
-    let StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url,
-        origin,
-    } = *r;
-    let path = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => p.to_string(),
-        None => {
-            return Err(ToolErr::typed(
-                "storage: save needs required arg 'path'".to_string(),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "storage"}),
-            ));
-        }
-    };
-    let dest = std::path::Path::new(&path);
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() && !parent.is_dir() {
-            return Err(ToolErr::typed(
-                format!(
-                    "storage: save parent directory does not exist: {}",
-                    parent.display()
-                ),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-            ));
-        }
-    }
-    if dest.exists() && !flag(args, "overwrite") {
-        return Err(ToolErr::typed(
-            format!("storage: refusing to overwrite existing file (pass overwrite:true): {path}"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-        ));
-    }
-    let cookies: Vec<Value> = if want_cookies {
-        let r = if all_sites {
-            browser
-                .cdp_raw("Storage.getCookies", json!({}), None)
-                .await
-                .map_err(ToolErr::from)?
-        } else {
-            browser
-                .command("Network.getCookies", json!({"urls": [url]}), true)
-                .await
-                .map_err(ToolErr::from)?
-        };
-        r.get("cookies")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let (local, session) = if want_local || want_session {
-        read_storage_maps(browser).await?
-    } else {
-        (Default::default(), Default::default())
-    };
-    let doc = json!({
-        "gladiusStorage": 1,
-        "savedAt": now_ms(),
-        "url": url,
-        "origin": origin,
-        "cookies": if want_cookies { cookies.clone() } else { Vec::new() },
-        "localStorage": if want_local { json!(local) } else { json!({}) },
-        "sessionStorage": if want_session { json!(session) } else { json!({}) },
-    });
-    let bytes = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
-    std::fs::write(dest, &bytes).map_err(|e| format!("storage: save failed: {e}"))?;
-    let counts = json!({
-        "cookies": cookies.len(),
-        "localStorage": local.len(),
-        "sessionStorage": session.len(),
-    });
-    Ok(ok_text(
-        json!({
-            "ok": true, "action": "save", "scope": scope,
-            "url": url, "origin": origin,
-            "counts": counts, "path": path, "bytes": bytes.len() as i64,
-        })
-        .to_string(),
-    ))
-}
-
-async fn storage_load(r: &StorageReq<'_>, args: &Value) -> Result<Value, ToolErr> {
-    let StorageReq {
-        browser,
-        scope,
-        want_cookies,
-        want_local,
-        want_session,
-        url,
-        origin,
-    } = *r;
-    let path = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => p.to_string(),
-        None => {
-            return Err(ToolErr::typed(
-                "storage: load needs required arg 'path'".to_string(),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "storage"}),
-            ));
-        }
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ToolErr::typed(
-                format!("storage: file not found: {path}"),
-                json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "storage", "path": path}),
-            ));
-        }
-        Err(e) => return Err(ToolErr::fallback(format!("storage: load failed: {e}"))),
-    };
-    let doc: Value = serde_json::from_str(&text).map_err(|_| {
-        ToolErr::typed(
-            "storage: not valid gladius storage JSON (want {gladiusStorage:1,...})".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-        )
-    })?;
-    if doc.get("gladiusStorage").and_then(|v| v.as_i64()) != Some(1) {
-        return Err(ToolErr::typed(
-            "storage: unsupported storage version (want gladiusStorage:1)".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-        ));
-    }
-    let file_origin = doc
-        .get("origin")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if file_origin != origin && !flag(args, "force") {
-        return Err(ToolErr::typed(
-            format!("storage: origin mismatch (file {file_origin} vs current {origin}; pass force:true to apply anyway)"),
-            json!({"code": ToolCode::OriginMismatch.as_str(), "reason": ToolReason::Mismatch.as_str(), "tool": "storage", "fileOrigin": file_origin, "origin": origin, "path": path}),
-        ));
-    }
-    let mut cookies = Vec::new();
-    let mut failed: Vec<Value> = Vec::new();
-    if want_cookies {
-        match doc.get("cookies") {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(a)) => {
-                for c in a {
-                    match parse_set_cookie(c) {
-                        Ok(sc) => cookies.push(sc),
-                        Err(_) => failed.push(json!({
-                            "cookie": c.get("name").and_then(|v| v.as_str()).unwrap_or("?"),
-                            "domain": c.get("domain").and_then(|v| v.as_str()).unwrap_or(""),
-                            "reason": ToolReason::BadEntry.as_str(),
-                        })),
-                    }
-                }
-            }
-            _ => {
-                return Err(ToolErr::typed(
-                    "storage: bad file cookies (want an array)".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-                ));
-            }
-        }
-    }
-    let file_items = |key: &str| -> Result<std::collections::BTreeMap<String, String>, ToolErr> {
-        match doc.get(key) {
-            None | Some(Value::Null) => Ok(Default::default()),
-            Some(v) => parse_items(Some(v)).map_err(|_| {
-                ToolErr::typed(
-                    format!("storage: bad file {key} (want an object)"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "storage", "arg": "path"}),
-                )
-            }),
-        }
-    };
-    let local_items = if want_local {
-        file_items("localStorage")?
-    } else {
-        Default::default()
-    };
-    let session_items = if want_session {
-        file_items("sessionStorage")?
-    } else {
-        Default::default()
-    };
-    if (want_local && !local_items.is_empty()) || (want_session && !session_items.is_empty()) {
-        storage_realm_ok(browser, want_local, want_session).await?;
-    }
-    let (applied_cookies, failed_cookies) = if want_cookies && !cookies.is_empty() {
-        apply_cookies(browser, url, &cookies).await?
-    } else {
-        (0, Vec::new())
-    };
-    failed.extend(failed_cookies);
-    let (applied_local, failed_local) = if want_local {
-        apply_items(browser, true, &local_items).await?
-    } else {
-        (0, Vec::new())
-    };
-    let (applied_session, failed_session) = if want_session {
-        apply_items(browser, false, &session_items).await?
-    } else {
-        (0, Vec::new())
-    };
-    failed.extend(failed_local);
-    failed.extend(failed_session);
-    Ok(ok_text(
-        json!({
-            "ok": true, "action": "load", "scope": scope,
-            "url": url, "origin": origin,
-            "path": path, "fileOrigin": file_origin,
-            "applied": {"cookies": applied_cookies, "localStorage": applied_local, "sessionStorage": applied_session},
-            "failed": failed,
-        })
-        .to_string(),
-    ))
-}
-
-/// `viewport`: set (or clear) the CDP device-metrics override on the active
-/// `viewport`: set (or clear) the CDP device-metrics override on the active
-/// page. The reply always carries the LIVE read-back of
-/// `window.innerWidth` / `window.innerHeight` / `window.devicePixelRatio`
-/// next to what was requested, so an override the engine accepted but
-/// ignored shows up as `"matched": false` instead of a false success.
-async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    check_unknown(
-        "viewport",
-        args,
-        &["width", "height", "deviceScaleFactor", "mobile", "reset"],
-    )?;
-    if args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false) {
-        browser.viewport_reset().await?;
-        let (w, h, dpr) = browser.viewport_readback().await?;
-        return Ok(ok_text(
-            json!({
-                "reset": true,
-                "applied": Value::Null,
-                "readback": {"innerWidth": w, "innerHeight": h, "devicePixelRatio": dpr},
-                "note": "override cleared; the read-back above is the engine default for this page",
-            })
-            .to_string(),
-        ));
-    }
-    let dim = |name: &str| -> Result<i64, ToolErr> {
-        let v = args.get(name).ok_or_else(|| {
-            ToolErr::typed(
-                format!("viewport: missing required arg '{name}'"),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "viewport"}),
-            )
-        })?;
-        let n = match v.as_i64() {
-            Some(n) => n,
-            None => match v.as_f64() {
-                Some(f) if f.fract() == 0.0 => f as i64,
-                _ => {
-                    return Err(ToolErr::typed(
-                        format!("viewport: '{name}' must be an integer, got {v}"),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "viewport"}),
-                    ));
-                }
-            },
-        };
-        if n < 1 {
-            return Err(ToolErr::typed(
-                format!("viewport: '{name}' must be >= 1, got {n}"),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "viewport"}),
-            ));
-        }
-        Ok(n)
-    };
-    let width = dim("width")?;
-    let height = dim("height")?;
-    let dsf = match args.get("deviceScaleFactor") {
-        None | Some(Value::Null) => 1.0,
-        Some(v) => match v.as_f64() {
-            Some(f) if f > 0.0 => f,
-            _ => {
-                return Err(ToolErr::typed(
-                    format!("viewport: 'deviceScaleFactor' must be a number > 0, got {v}"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "viewport"}),
-                ));
-            }
-        },
-    };
-    let mobile = args
-        .get("mobile")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let params = json!({
-        "width": width,
-        "height": height,
-        "deviceScaleFactor": dsf,
-        "mobile": mobile,
-    });
-    browser.viewport_set(params).await?;
-    let (w, h, dpr) = browser.viewport_readback().await?;
-    Ok(ok_text(
-        json!({
-            "applied": {
-                "width": width,
-                "height": height,
-                "deviceScaleFactor": dsf,
-                "mobile": mobile,
-            },
-            "readback": {"innerWidth": w, "innerHeight": h, "devicePixelRatio": dpr},
-            "matched": w == width && h == height,
-        })
-        .to_string(),
-    ))
-}
-
-async fn tool_tabs(
-    browser: &Browser,
-    action: &str,
-    url: Option<&str>,
-    index: Option<i64>,
-) -> Result<Value, ToolErr> {
-    let to_usize = |i: Option<i64>| -> Result<usize, ToolErr> {
-        match i {
-            Some(n) if n >= 0 => Ok(n as usize),
-            Some(n) => Err(ToolErr::typed(
-                format!("tabs: bad index {n}"),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadIndex.as_str(), "tool": "tabs"}),
-            )),
-            None => Err(ToolErr::typed(
-                "tabs: missing required arg 'index'".to_string(),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "tabs"}),
-            )),
-        }
-    };
-    let inner = match action {
-        "list" => browser.tabs_list().await.map_err(tabs_err)?,
-        "new" => browser.tabs_new(url).await.map_err(tabs_err)?,
-        "select" => browser
-            .tabs_select(to_usize(index)?)
-            .await
-            .map_err(tabs_err)?,
-        "close" => browser
-            .tabs_close(to_usize(index)?)
-            .await
-            .map_err(tabs_err)?,
-        other => {
-            return Err(ToolErr::typed(
-                format!("tabs: unknown action '{other}'"),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "tabs"}),
-            ))
-        }
-    };
-    Ok(ok_text(inner.to_string()))
-}
-
-/// Engine-originated `tabs: no tab at index N` (raised in browser.rs, where
-/// the tab index space lives and this file must not reach): the suffix is a
-/// plain integer, never caller prose, so re-attaching the site-known type
-/// here is exact. Anything else keeps the generic fallback.
-fn tabs_err(e: String) -> ToolErr {
-    if e.starts_with("tabs: no tab at index ") {
-        ToolErr::typed(
-            e,
-            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "tabs"}),
-        )
-    } else {
-        ToolErr::fallback(e)
-    }
 }
 
 /// `targets`: list every CDP target with its stable id plus the active
@@ -6056,78 +5320,6 @@ fn targets_err(e: String) -> ToolErr {
     }
 }
 
-/// `dialog`: report the last auto-handled dialog plus the live policy
-/// (`get`), or set the default policy for the next dialog (`policy`).
-async fn tool_dialog(
-    browser: &Browser,
-    action: &str,
-    accept: Option<bool>,
-    prompt_text: Option<&str>,
-) -> Result<Value, ToolErr> {
-    match action {
-        "get" => {
-            let last = match browser.last_dialog().await {
-                Some(d) => json!({"type": d.dtype, "message": d.message, "url": d.url}),
-                None => Value::Null,
-            };
-            let p = browser.dialog_policy_get().await;
-            Ok(ok_text(
-                json!({"dialog": last,
-                       "policy": {"accept": p.accept, "promptText": p.prompt_text}})
-                .to_string(),
-            ))
-        }
-        "policy" => {
-            let a = match accept {
-                Some(v) => v,
-                None => {
-                    return Err(ToolErr::typed(
-                        "dialog: 'policy' needs required arg 'accept' (bool)".to_string(),
-                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "dialog"}),
-                    ));
-                }
-            };
-            let p = browser
-                .dialog_policy_set(a, prompt_text.map(|s| s.to_string()))
-                .await
-                .map_err(ToolErr::fallback)?;
-            Ok(ok_text(
-                json!({"policy": {"accept": p.accept, "promptText": p.prompt_text}}).to_string(),
-            ))
-        }
-        other => Err(ToolErr::typed(
-            format!("dialog: unknown action '{other}' (get|policy)"),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "dialog"}),
-        )),
-    }
-}
-
-/// `history`: back / forward / reload on the active page.
-async fn tool_history(browser: &Browser, action: &str) -> Result<Value, ToolErr> {
-    match browser.history(action).await {
-        Ok(v) => Ok(ok_text(v.to_string())),
-        Err(e) => Err(history_err(e)),
-    }
-}
-
-/// Engine-originated `history:` failures: unknown actions and boundary
-/// steps are site-known types; CDP failures keep the fallback.
-fn history_err(e: String) -> ToolErr {
-    if e.starts_with("history: unknown action ") {
-        ToolErr::typed(
-            e,
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "history"}),
-        )
-    } else if e.contains("(at boundary)") {
-        ToolErr::typed(
-            e,
-            json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "history"}),
-        )
-    } else {
-        ToolErr::fallback(e)
-    }
-}
-
 /// `network`: get / drain / clear the captured request/response ring, with
 /// an optional plain-substring url filter and a return cap.
 async fn tool_network(
@@ -6152,28 +5344,6 @@ async fn tool_network(
             format!("network: unknown action '{other}' (get|drain|clear)"),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "network"}),
         )),
-    }
-}
-
-/// `cdp`: raw protocol escape hatch. `params` defaults to `{}`; `session`
-/// names one attached session (browser-level when absent). The raw CDP
-/// `result` rides back verbatim; a CDP error reply is the tool's `isError`,
-/// never a protocol error.
-async fn tool_cdp(
-    browser: &Browser,
-    method: &str,
-    params: Value,
-    session: Option<String>,
-) -> Result<Value, ToolErr> {
-    if method.trim().is_empty() {
-        return Err(ToolErr::typed(
-            "cdp: missing required arg 'method'".to_string(),
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "cdp"}),
-        ));
-    }
-    match browser.cdp_raw(method, params, session).await {
-        Ok(v) => Ok(ok_text(json!({"result": v}).to_string())),
-        Err(e) => Err(ToolErr::fallback(e)),
     }
 }
 

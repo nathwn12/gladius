@@ -9,8 +9,16 @@ const MAX_FETCH_BYTES: usize = 256 * 1024;
 
 /// Plain HTTP GET that uses NO browser (the fast path).
 pub async fn fetch_text(url: &str) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("fetch_text: invalid url: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "fetch_text: unsupported scheme '{}' (want http/https)",
+            parsed.scheme()
+        ));
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
         .user_agent("gladius/0.1")
         .build()
         .map_err(|e| format!("http client: {e}"))?;

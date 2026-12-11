@@ -161,21 +161,25 @@ fn freeze_reaches_shadow_waapi_smil_and_media() {
     c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url("freeze.html")}));
     assert!(nav.get("isError").is_none(), "navigate: {nav}");
-    let vp = c.call("viewport", json!({"width": 400, "height": 300}));
-    assert!(vp.get("isError").is_none(), "viewport: {vp}");
     let ready = c.call(
         "evaluate",
         json!({"expression": "new Promise((r) => setTimeout(() => r(window.__freezeReady === true), 300))"}),
     );
     assert!(ready.get("isError").is_none(), "evaluate ready: {ready}");
 
-    let first = c.call("screenshot", json!({"deterministic": true}));
+    let first = c.call(
+        "screenshot",
+        json!({"deterministic": true, "width": 400, "height": 300}),
+    );
     assert!(first.get("isError").is_none(), "first capture: {first}");
     let meta1 = shot_meta(&first);
 
     std::thread::sleep(Duration::from_millis(500));
 
-    let second = c.call("screenshot", json!({"deterministic": true}));
+    let second = c.call(
+        "screenshot",
+        json!({"deterministic": true, "width": 400, "height": 300}),
+    );
     assert!(second.get("isError").is_none(), "second capture: {second}");
     let meta2 = shot_meta(&second);
 
@@ -259,21 +263,25 @@ fn two_deterministic_captures_have_equal_checksums() {
     c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
     let nav = c.call("navigate", json!({"url": fixture_url("freeze.html")}));
     assert!(nav.get("isError").is_none(), "navigate: {nav}");
-    let vp = c.call("viewport", json!({"width": 400, "height": 300}));
-    assert!(vp.get("isError").is_none(), "viewport: {vp}");
     let ready = c.call(
         "evaluate",
         json!({"expression": "new Promise((r) => setTimeout(() => r(window.__freezeReady === true), 300))"}),
     );
     assert!(ready.get("isError").is_none(), "evaluate ready: {ready}");
 
-    let first = c.call("screenshot", json!({"deterministic": true}));
+    let first = c.call(
+        "screenshot",
+        json!({"deterministic": true, "width": 400, "height": 300}),
+    );
     assert!(first.get("isError").is_none(), "first capture: {first}");
     let meta1 = shot_meta(&first);
 
     std::thread::sleep(Duration::from_millis(750));
 
-    let second = c.call("screenshot", json!({"deterministic": true}));
+    let second = c.call(
+        "screenshot",
+        json!({"deterministic": true, "width": 400, "height": 300}),
+    );
     assert!(second.get("isError").is_none(), "second capture: {second}");
     let meta2 = shot_meta(&second);
 
@@ -316,8 +324,6 @@ fn assert_layout_can_measure_the_frozen_state() {
         json!({"url": fixture_url("frozen-layout.html")}),
     );
     assert!(nav.get("isError").is_none(), "navigate: {nav}");
-    let vp = c.call("viewport", json!({"width": 400, "height": 300}));
-    assert!(vp.get("isError").is_none(), "viewport: {vp}");
 
     let box_x = |reply: &Value| -> Option<f64> {
         let text = content_text(reply);

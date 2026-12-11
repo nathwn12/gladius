@@ -395,82 +395,6 @@ fn frame_type_replaces_and_trusted() {
 }
 
 #[test]
-fn frame_hover_lands() {
-    let (mut c, fid) = launch_on_frames();
-    let ok = c.call("hover", json!({"element": "#f-hover", "frame": fid}));
-    assert!(!is_error(&ok), "frame hover ok: {ok}");
-    let got = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-hover-result').textContent",
-    );
-    assert_eq!(
-        got.get("value"),
-        Some(&json!("FRAME_HOVERED_OK")),
-        "frame mouseover fired: {got}"
-    );
-    finish(c);
-}
-
-#[test]
-fn frame_select_chooses_option() {
-    let (mut c, fid) = launch_on_frames();
-    let ok = c.call(
-        "select",
-        json!({"element": "#f-select", "value": "b", "frame": fid}),
-    );
-    assert!(!is_error(&ok), "frame select ok: {ok}");
-    let v = fev(&mut c, &fid, "document.getElementById('f-select').value");
-    assert_eq!(v.get("value"), Some(&json!("b")), "frame select value: {v}");
-    let got = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-select-result').textContent",
-    );
-    assert_eq!(
-        got.get("value"),
-        Some(&json!("FRAME_SELECTED:b")),
-        "frame change event fired: {got}"
-    );
-    finish(c);
-}
-
-#[test]
-fn frame_upload_sets_files() {
-    let (mut c, fid) = launch_on_frames();
-    let path = std::env::temp_dir().join("gladius-frames-upload-probe.txt");
-    std::fs::write(&path, b"frames-upload-bytes").expect("write probe file");
-    let pstr = path.to_string_lossy().to_string();
-    let ok = c.call(
-        "upload",
-        json!({"element": "#f-file", "paths": [pstr], "frame": fid}),
-    );
-    assert!(!is_error(&ok), "frame upload ok: {ok}");
-    let n = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-file').files.length",
-    );
-    assert_eq!(
-        n.get("value"),
-        Some(&json!(1)),
-        "frame file input holds one file: {n}"
-    );
-    let name = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-file').files[0].name",
-    );
-    assert_eq!(
-        name.get("value"),
-        Some(&json!("gladius-frames-upload-probe.txt")),
-        "frame file name: {name}"
-    );
-    std::fs::remove_file(&path).ok();
-    finish(c);
-}
-
-#[test]
 fn frame_ref_is_typed_invalid_args() {
     let (mut c, fid) = launch_on_frames();
     let snap = content_text(&c.call("snapshot", json!({})));
@@ -486,22 +410,11 @@ fn frame_ref_is_typed_invalid_args() {
         })
         .expect("combo-input ref in snapshot");
     let upath = std::env::temp_dir().join("gladius-frames-ref-probe.txt");
-    std::fs::write(&upath, b"ref-probe").expect("write probe file");
-    let ustr = upath.to_string_lossy().to_string();
     for (tool, args) in [
         ("click", json!({"element": rinput, "frame": fid})),
         (
             "type",
             json!({"element": rinput, "text": "x", "frame": fid}),
-        ),
-        ("hover", json!({"element": rinput, "frame": fid})),
-        (
-            "select",
-            json!({"element": rinput, "value": "b", "frame": fid}),
-        ),
-        (
-            "upload",
-            json!({"element": rinput, "paths": [ustr], "frame": fid}),
         ),
     ] {
         let r = c.call(tool, args);
@@ -532,7 +445,6 @@ fn frame_unknown_id_is_typed() {
     let (mut c, _fid) = launch_on_frames();
     let path = std::env::temp_dir().join("gladius-frames-upload-probe2.txt");
     std::fs::write(&path, b"x").expect("write probe file");
-    let pstr = path.to_string_lossy().to_string();
     for (tool, args) in [
         (
             "click",
@@ -541,18 +453,6 @@ fn frame_unknown_id_is_typed() {
         (
             "type",
             json!({"element": "#f-input", "text": "x", "frame": "NO_SUCH_FRAME_zzz"}),
-        ),
-        (
-            "hover",
-            json!({"element": "#f-hover", "frame": "NO_SUCH_FRAME_zzz"}),
-        ),
-        (
-            "select",
-            json!({"element": "#f-select", "value": "b", "frame": "NO_SUCH_FRAME_zzz"}),
-        ),
-        (
-            "upload",
-            json!({"element": "#f-file", "paths": [pstr], "frame": "NO_SUCH_FRAME_zzz"}),
         ),
     ] {
         let r = c.call(tool, args);
@@ -748,368 +648,109 @@ fn oopif_mapped_session_click_lands() {
 }
 
 #[test]
-fn frame_parent_overlay_is_occluded() {
-    let (mut c, fid) = launch_on_frames();
-    let cov = mev(
+fn frame_origin_ref_denied_without_frame_same_url() {
+    let (mut c, _fid) = launch_on_frames();
+    let set = mev(
         &mut c,
-        "(( ) => { const d = document.createElement('div'); d.id='parent-cover'; d.style.cssText='position:fixed;left:0;top:0;width:100vw;height:100vh;background:rgba(0,0,0,0.5);z-index:999999;'; document.body.appendChild(d); return 'covered'; })()",
+        "document.querySelector('iframe').src = window.location.href; 'same-url-iframe'",
     );
     assert_eq!(
-        cov.get("value"),
-        Some(&json!("covered")),
-        "overlay injected: {cov}"
+        set.get("value"),
+        Some(&json!("same-url-iframe")),
+        "iframe repointed at the main page URL: {set}"
     );
-    let r = c.call("click", json!({"element": "#f-btn", "frame": fid}));
-    assert!(is_error(&r), "covered frame click isError: {r}");
-    let sc = structured(&r);
-    assert_eq!(
-        sc.get("code"),
-        Some(&json!("not_actionable")),
-        "click code: {r}"
-    );
-    assert_eq!(
-        sc.get("reason"),
-        Some(&json!("occluded")),
-        "click reason: {r}"
-    );
-    let landed = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-result').textContent",
-    );
-    assert_eq!(
-        landed.get("value"),
-        Some(&json!("FRAME_NOT_CLICKED")),
-        "covered click landed nowhere: {landed}"
-    );
-    let h = c.call("hover", json!({"element": "#f-hover", "frame": fid}));
-    assert!(is_error(&h), "covered frame hover isError: {h}");
-    let hsc = structured(&h);
-    assert_eq!(
-        hsc.get("code"),
-        Some(&json!("not_actionable")),
-        "hover code: {h}"
-    );
-    assert_eq!(
-        hsc.get("reason"),
-        Some(&json!("occluded")),
-        "hover reason: {h}"
-    );
-    let unc = mev(
-        &mut c,
-        "(( ) => { const d = document.getElementById('parent-cover'); if (d) d.remove(); return 'uncovered'; })()",
-    );
-    assert_eq!(
-        unc.get("value"),
-        Some(&json!("uncovered")),
-        "overlay removed: {unc}"
-    );
-    let ok = c.call("click", json!({"element": "#f-btn", "frame": fid}));
-    assert!(!is_error(&ok), "uncovered frame click ok: {ok}");
-    let landed = fev(
-        &mut c,
-        &fid,
-        "document.getElementById('f-result').textContent",
-    );
-    assert_eq!(
-        landed.get("value"),
-        Some(&json!("FRAME_CLICKED_OK")),
-        "uncovered click landed: {landed}"
-    );
-    finish(c);
-}
-
-/// Nested frames (parent -> mid -> leaf): the overlay lives in the MID
-/// document covering the leaf iframe. The main-document hit-test alone
-/// passes (it sees the stamped outer iframe), so only a per-level walk
-/// catches it: covered nested click/hover are typed occluded with no
-/// landing; after removing the overlay the click lands; and no owner
-/// stamps remain in any document afterwards.
-fn launch_on_nested() -> (Client, String, String) {
-    let port = serve(false);
-    let mut c = Client::spawn();
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
-    let nav = c.call(
-        "navigate",
-        json!({"url": format!("http://127.0.0.1:{port}/frames_nested.html")}),
-    );
-    assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
+    let mut nested = String::new();
     for _ in 0..100 {
         let listed = c.call("targets", json!({}));
-        if content_text(&listed).contains("frames_leaf.html") {
+        let v = content_obj(&listed);
+        if let Some(frames) = v.get("frames").and_then(|f| f.as_array()) {
+            for f in frames {
+                let parent = f.get("parentId").and_then(|x| x.as_str()).unwrap_or("");
+                let url = f.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                if !parent.is_empty() && url.contains("frames.html") {
+                    nested = f
+                        .get("frameId")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    break;
+                }
+            }
+        }
+        if !nested.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let mid = frame_id(&mut c, "frames_mid.html");
-    let leaf = frame_id(&mut c, "frames_leaf.html");
+    assert!(!nested.is_empty(), "same-url nested frame appeared");
     for _ in 0..100 {
-        let v = fev(&mut c, &leaf, "document.readyState");
+        let v = fev(&mut c, &nested, "document.readyState");
         if v.get("value") == Some(&json!("complete")) {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    (c, mid, leaf)
-}
-
-fn stamp_count_main(c: &mut Client) -> i64 {
-    mev(
-        c,
-        "document.querySelectorAll('[data-gladius-frame-owner]').length",
-    )
-    .get("value")
-    .and_then(|v| v.as_i64())
-    .unwrap_or(-1)
-}
-
-fn stamp_count_frame(c: &mut Client, frame: &str) -> i64 {
-    fev(
-        c,
-        frame,
-        "document.querySelectorAll('[data-gladius-frame-owner]').length",
-    )
-    .get("value")
-    .and_then(|v| v.as_i64())
-    .unwrap_or(-1)
-}
-
-#[test]
-fn nested_mid_overlay_click_hover_occluded_then_lands() {
-    let (mut c, mid, leaf) = launch_on_nested();
-    let cov = fev(
-        &mut c,
-        &mid,
-        "(( ) => { const d = document.createElement('div'); d.id='mid-cover'; d.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.4);'; document.body.appendChild(d); return 'covered'; })()",
-    );
-    assert_eq!(
-        cov.get("value"),
-        Some(&json!("covered")),
-        "mid overlay injected: {cov}"
-    );
-    let r = c.call("click", json!({"element": "#n-btn", "frame": leaf}));
-    assert!(is_error(&r), "covered nested click isError: {r}");
-    let sc = structured(&r);
-    assert_eq!(
-        sc.get("code"),
-        Some(&json!("not_actionable")),
-        "click code: {r}"
-    );
-    assert_eq!(
-        sc.get("reason"),
-        Some(&json!("occluded")),
-        "click reason: {r}"
-    );
-    let landed = fev(
-        &mut c,
-        &leaf,
-        "document.getElementById('n-result').textContent",
-    );
-    assert_eq!(
-        landed.get("value"),
-        Some(&json!("NEST_NOT_CLICKED")),
-        "covered nested click landed nowhere: {landed}"
-    );
-    let h = c.call("hover", json!({"element": "#n-hover", "frame": leaf}));
-    assert!(is_error(&h), "covered nested hover isError: {h}");
-    let hsc = structured(&h);
-    assert_eq!(
-        hsc.get("code"),
-        Some(&json!("not_actionable")),
-        "hover code: {h}"
-    );
-    assert_eq!(
-        hsc.get("reason"),
-        Some(&json!("occluded")),
-        "hover reason: {h}"
-    );
-    let unc = fev(
-        &mut c,
-        &mid,
-        "(( ) => { const d = document.getElementById('mid-cover'); if (d) d.remove(); return 'uncovered'; })()",
-    );
-    assert_eq!(
-        unc.get("value"),
-        Some(&json!("uncovered")),
-        "overlay removed: {unc}"
-    );
-    let ok = c.call("click", json!({"element": "#n-btn", "frame": leaf}));
-    assert!(!is_error(&ok), "uncovered nested click ok: {ok}");
-    let landed = fev(
-        &mut c,
-        &leaf,
-        "document.getElementById('n-result').textContent",
-    );
-    assert_eq!(
-        landed.get("value"),
-        Some(&json!("NEST_CLICKED_OK")),
-        "uncovered nested click landed: {landed}"
-    );
-    let te = fev(
-        &mut c,
-        &leaf,
-        "document.getElementById('n-trusted').textContent",
-    );
-    assert_eq!(
-        te.get("value"),
-        Some(&json!("[true,true,true,true,true]")),
-        "nested click trusted: {te}"
-    );
-    let top = mev(&mut c, "document.getElementById('top-note-n').textContent");
-    assert_eq!(
-        top.get("value"),
-        Some(&json!("NEST_TOP")),
-        "top page untouched: {top}"
-    );
-    assert_eq!(stamp_count_main(&mut c), 0, "no stamps in main doc");
-    assert_eq!(stamp_count_frame(&mut c, &mid), 0, "no stamps in mid doc");
-    assert_eq!(stamp_count_frame(&mut c, &leaf), 0, "no stamps in leaf doc");
-    finish(c);
-}
-
-fn last_combo(c: &mut Client) -> Value {
-    let t = mev(c, "document.getElementById('combo-last').textContent");
-    let s = t
-        .get("value")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
-    serde_json::from_str(&s).unwrap_or(Value::Null)
-}
-
-fn combo_count(c: &mut Client) -> i64 {
-    mev(c, "document.getElementById('combo-count').textContent")
-        .get("value")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(-1)
-}
-
-fn reset_combo(c: &mut Client) {
-    let r = c.call(
-        "evaluate",
-        json!({"expression": "document.getElementById('combo-last').textContent=''"}),
-    );
-    assert!(r.get("isError").is_none(), "reset combo-last: {r}");
-    let r = c.call(
-        "evaluate",
-        json!({"expression": "document.getElementById('combo-count').textContent='0'"}),
-    );
-    assert!(r.get("isError").is_none(), "reset combo-count: {r}");
-}
-
-#[test]
-fn combo_ctrl_a_selects_without_input() {
-    let (mut c, _fid) = launch_on_frames();
-    let ok = c.call("click", json!({"element": "#combo-input"}));
-    assert!(!is_error(&ok), "focus click ok: {ok}");
-    reset_combo(&mut c);
-    let r = c.call("key", json!({"key": "Ctrl+A"}));
-    assert!(!is_error(&r), "Ctrl+A ok: {r}");
-    let last = last_combo(&mut c);
-    assert_eq!(
-        last.get("ctrlKey"),
-        Some(&json!(true)),
-        "ctrlKey held: {last}"
-    );
-    assert_eq!(
-        combo_count(&mut c),
-        0,
-        "Ctrl+A inserts no text (rawKeyDown, no input event)"
-    );
-    let sel = mev(&mut c, "[document.getElementById('combo-input').selectionStart, document.getElementById('combo-input').selectionEnd, document.getElementById('combo-input').value.length, document.getElementById('combo-input').value]");
-    assert_eq!(
-        sel.get("value"),
-        Some(&json!([0, 15, 15, "COMBO_SEED_TEXT"])),
-        "Ctrl+A selected all: {sel}"
-    );
-    finish(c);
-}
-
-#[test]
-fn combo_shift_tab_shiftkey() {
-    let (mut c, _fid) = launch_on_frames();
-    let ok = c.call("click", json!({"element": "#combo-input"}));
-    assert!(!is_error(&ok), "focus click ok: {ok}");
-    reset_combo(&mut c);
-    let r = c.call("key", json!({"key": "Shift+Tab"}));
-    assert!(!is_error(&r), "Shift+Tab ok: {r}");
-    let last = last_combo(&mut c);
-    assert_eq!(last.get("key"), Some(&json!("Tab")), "base key Tab: {last}");
-    assert_eq!(
-        last.get("shiftKey"),
-        Some(&json!(true)),
-        "shiftKey held: {last}"
-    );
-    finish(c);
-}
-
-#[test]
-fn combo_modifiers_case_insensitive_and_alt_meta() {
-    let (mut c, _fid) = launch_on_frames();
-    let ok = c.call("click", json!({"element": "#combo-input"}));
-    assert!(!is_error(&ok), "focus click ok: {ok}");
-    reset_combo(&mut c);
-    let r = c.call("key", json!({"key": "cTrL+a"}));
-    assert!(!is_error(&r), "cTrL+a ok: {r}");
-    let last = last_combo(&mut c);
-    assert_eq!(
-        last.get("ctrlKey"),
-        Some(&json!(true)),
-        "ctrlKey held (mixed case): {last}"
-    );
-    assert_eq!(combo_count(&mut c), 0, "mixed-case Ctrl+A inserts no text");
-    let r = c.call("key", json!({"key": "Alt+a"}));
-    assert!(!is_error(&r), "Alt+a ok: {r}");
-    let last = last_combo(&mut c);
-    assert_eq!(
-        last.get("altKey"),
-        Some(&json!(true)),
-        "altKey held: {last}"
-    );
-    assert_eq!(combo_count(&mut c), 0, "Alt+a inserts no text");
-    let r = c.call("key", json!({"key": "Meta+m"}));
-    assert!(!is_error(&r), "Meta+m ok: {r}");
-    let last = last_combo(&mut c);
-    assert_eq!(
-        last.get("metaKey"),
-        Some(&json!(true)),
-        "metaKey held: {last}"
-    );
-    assert_eq!(combo_count(&mut c), 0, "Meta+m inserts no text");
-    finish(c);
-}
-
-#[test]
-fn combo_unknown_is_typed() {
-    let (mut c, _fid) = launch_on_frames();
-    for bad in ["Ctrl+BogusKey", "Foo+a", "Ctrl+Shift+BogusKey"] {
-        let r = c.call("key", json!({"key": bad}));
-        assert!(is_error(&r), "key {bad} isError: {r}");
-        let sc = structured(&r);
+    let snap = c.call("snapshot", json!({"frame": nested}));
+    assert!(!is_error(&snap), "frame snapshot ok: {snap}");
+    let sc = structured(&snap);
+    let nodes = sc
+        .get("nodes")
+        .and_then(|n| n.as_array())
+        .expect("frame snapshot nodes");
+    let frame_ref = nodes
+        .iter()
+        .find(|n| {
+            n.get("name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .contains("COMBO_SEED_TEXT")
+        })
+        .and_then(|n| n.get("ref").and_then(|r| r.as_str()))
+        .map(|r| format!("@{r}"))
+        .expect("frame toggle ref");
+    for (tool, args) in [
+        ("click", json!({"element": frame_ref})),
+        ("type", json!({"element": frame_ref, "text": "x"})),
+        (
+            "wait_for",
+            json!({"ref": frame_ref, "condition": "visible", "ms": 500}),
+        ),
+        ("layout", json!({"ref": frame_ref})),
+        ("screenshot", json!({"element": frame_ref})),
+    ] {
+        let r = c.call(tool, args);
+        assert!(is_error(&r), "{tool} denies a frame-origin ref: {r}");
+        let rsc = structured(&r);
         assert_eq!(
-            sc.get("code"),
+            rsc.get("code"),
             Some(&json!("invalid_args")),
-            "key {bad} code: {r}"
+            "{tool} code: {r}"
         );
         assert_eq!(
-            sc.get("reason"),
+            rsc.get("reason"),
             Some(&json!("bad_value")),
-            "key {bad} reason: {r}"
+            "{tool} reason: {r}"
+        );
+        assert!(
+            content_text(&r).contains("main-frame only"),
+            "{tool} prose names the ref policy: {r}"
         );
     }
-    let r = c.call("key", json!({"key": "BogusKey"}));
-    assert!(is_error(&r), "single unknown isError: {r}");
-    let ok = c.call("click", json!({"element": "#combo-input"}));
-    assert!(!is_error(&ok), "focus click ok: {ok}");
-    reset_combo(&mut c);
-    let r = c.call("key", json!({"key": "Tab"}));
-    assert!(!is_error(&r), "single Tab ok: {r}");
-    let last = last_combo(&mut c);
+    let nested_value = fev(
+        &mut c,
+        &nested,
+        "document.getElementById('combo-input').value",
+    );
     assert_eq!(
-        last.get("key"),
-        Some(&json!("Tab")),
-        "single Tab base: {last}"
+        nested_value.get("value"),
+        Some(&json!("COMBO_SEED_TEXT")),
+        "no consumer acted inside the frame: {nested_value}"
+    );
+    let main_value = mev(&mut c, "document.getElementById('combo-input').value");
+    assert_eq!(
+        main_value.get("value"),
+        Some(&json!("COMBO_SEED_TEXT")),
+        "no consumer acted on the main page either: {main_value}"
     );
     finish(c);
 }

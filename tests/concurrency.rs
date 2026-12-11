@@ -708,8 +708,8 @@ fn result_type_preserved_after_dispatch_rewrite() {
             .get("tools")
             .and_then(|t| t.as_array())
             .map(|a| a.len()),
-        Some(25),
-        "25 tools: {modern}"
+        Some(14),
+        "14 tools: {modern}"
     );
     c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}));
     let legacy = c.wait_id(&json!(2), Duration::from_secs(10), "legacy tools/list");
@@ -762,11 +762,17 @@ fn deterministic_capture_serializes_with_navigation() {
 
     c.call(
         json!(3),
-        "viewport",
-        json!({"width": 900, "height": 700, "deviceScaleFactor": 1}),
+        "evaluate",
+        json!({"expression": "[window.innerWidth, window.innerHeight]"}),
     );
-    let vp = c.wait_id(&json!(3), Duration::from_secs(30), "viewport");
-    assert!(vp.get("error").is_none(), "viewport: {vp}");
+    let base = c.wait_id(&json!(3), Duration::from_secs(30), "base viewport");
+    let base_arr = base
+        .pointer("/result/structuredContent/value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let base_w = base_arr.first().and_then(|v| v.as_i64()).unwrap_or(800);
+    let base_h = base_arr.get(1).and_then(|v| v.as_i64()).unwrap_or(600);
 
     let reduce_baseline = motion_baseline(&mut c);
     c.call(
@@ -852,12 +858,12 @@ fn deterministic_capture_serializes_with_navigation() {
         .unwrap_or_default();
     assert_eq!(
         arr.first().and_then(|v| v.as_i64()),
-        Some(900),
+        Some(base_w),
         "override restored after concurrent captures: {ev}"
     );
     assert_eq!(
         arr.get(1).and_then(|v| v.as_i64()),
-        Some(700),
+        Some(base_h),
         "override height restored: {ev}"
     );
     assert_eq!(
@@ -1047,14 +1053,6 @@ fn cancel_during_capture_restores_everything() {
     let nav = c.wait_id(&json!(2), Duration::from_secs(60), "navigate");
     assert!(nav.get("error").is_none(), "navigate: {nav}");
 
-    c.call(
-        json!(3),
-        "viewport",
-        json!({"width": 900, "height": 700, "deviceScaleFactor": 2}),
-    );
-    let vp = c.wait_id(&json!(3), Duration::from_secs(30), "viewport");
-    assert!(vp.get("error").is_none(), "viewport: {vp}");
-
     let state = |c: &mut Client, id: i64, what: &str| -> Vec<Value> {
         c.call(json!(id), "evaluate", json!({"expression": STATE}));
         let r = c.wait_id(&json!(id), Duration::from_secs(60), what);
@@ -1064,27 +1062,16 @@ fn cancel_during_capture_restores_everything() {
             .unwrap_or_default()
     };
     let pre = state(&mut c, 4, "pre-capture state");
-    assert_eq!(
-        pre.first().and_then(|v| v.as_f64()),
-        Some(900.0),
-        "pre width: {pre:?}"
-    );
-    assert_eq!(
-        pre.get(1).and_then(|v| v.as_f64()),
-        Some(700.0),
-        "pre height: {pre:?}"
-    );
-    assert_eq!(
-        pre.get(2).and_then(|v| v.as_f64()),
-        Some(2.0),
-        "the caller's dsf is in effect before the capture: {pre:?}"
-    );
     let reduce_baseline = pre
         .get(4)
         .and_then(|v| v.as_bool())
         .expect("motion preference in the pre-state");
 
-    c.call(json!(10), "screenshot", json!({"deterministic": true}));
+    c.call(
+        json!(10),
+        "screenshot",
+        json!({"deterministic": true, "width": 640, "height": 480}),
+    );
     std::thread::sleep(Duration::from_millis(350));
     c.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
@@ -1098,17 +1085,17 @@ fn cancel_during_capture_restores_everything() {
 
     assert_eq!(
         post.first().and_then(|v| v.as_f64()),
-        Some(900.0),
+        pre.first().and_then(|v| v.as_f64()),
         "innerWidth restored after cancel: {post:?}"
     );
     assert_eq!(
         post.get(1).and_then(|v| v.as_f64()),
-        Some(700.0),
+        pre.get(1).and_then(|v| v.as_f64()),
         "innerHeight restored after cancel: {post:?}"
     );
     assert_eq!(
         post.get(2).and_then(|v| v.as_f64()),
-        Some(2.0),
+        pre.get(2).and_then(|v| v.as_f64()),
         "deviceScaleFactor restored after cancel: {post:?}"
     );
     assert_eq!(
@@ -1127,125 +1114,8 @@ fn cancel_during_capture_restores_everything() {
          which proves the lock was held until cleanup"
     );
 
-    c.call(json!(30), "viewport", json!({"reset": true}));
-    let _ = c.wait_id(&json!(30), Duration::from_secs(30), "viewport reset");
     c.call(json!(31), "close", json!({}));
     let _ = c.wait_id(&json!(31), Duration::from_secs(30), "close");
-}
-
-/// Cancelling `visual compare` while its scratch target is open must still
-/// close that target: the cancel waits for the critical section, and the
-/// section includes the `Target.closeTarget`.
-#[test]
-fn cancel_during_compare_closes_the_scratch_target() {
-    fn page_count(c: &mut Client, id: i64) -> usize {
-        c.call(json!(id), "targets", json!({"action": "list"}));
-        let t = c.wait_id(&json!(id), Duration::from_secs(30), "targets list");
-        t.pointer("/result/structuredContent/targets")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter(|x| x.get("type").and_then(|t| t.as_str()) == Some("page"))
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-
-    let vdir = tempfile::tempdir().expect("tempdir");
-    let vdir_s = vdir.path().to_string_lossy().to_string();
-    let mut c = Client::spawn_extra(&[
-        ("GLADIUS_TEST_CRITICAL_DELAY_MS", "2000"),
-        ("GLADIUS_VISUAL_DIR", vdir_s.as_str()),
-    ]);
-    c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": "2025-06-18"}}));
-    let init = c.wait_id(&json!(1), Duration::from_secs(30), "initialize");
-    assert!(init.get("error").is_none(), "initialize: {init}");
-
-    let fixture = format!(
-        "file:///{}",
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/layout.html")
-            .to_string_lossy()
-            .replace('\\', "/")
-    );
-    c.call(json!(2), "navigate", json!({"url": fixture}));
-    let nav = c.wait_id(&json!(2), Duration::from_secs(60), "navigate");
-    assert!(nav.get("error").is_none(), "navigate: {nav}");
-
-    c.call(
-        json!(3),
-        "visual",
-        json!({"action": "save", "name": "cancel-probe"}),
-    );
-    let saved = c.wait_id(&json!(3), Duration::from_secs(120), "visual save");
-    assert!(
-        saved.pointer("/result/isError").is_none(),
-        "baseline saved: {saved}"
-    );
-
-    let reduce_baseline = motion_baseline(&mut c);
-    let base = page_count(&mut c, 4);
-    assert_eq!(base, 1, "exactly the fixture tab before the compare");
-
-    c.call(
-        json!(30),
-        "visual",
-        json!({"action": "compare", "name": "cancel-probe"}),
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if page_count(&mut c, 31) > base {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the scratch diff target never appeared"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    c.send(
-        &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-        "params": {"requestId": 30}}),
-    );
-    assert_cancel_silent(&c, &json!(30), "cancel during compare must be silent");
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if page_count(&mut c, 32) == base {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "a cancelled compare left its scratch target behind"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    c.call(
-        json!(40),
-        "evaluate",
-        json!({"expression": "[document.getElementById('__gladius_deterministic') === null, matchMedia('(prefers-reduced-motion: reduce)').matches]"}),
-    );
-    let ev = c.wait_id(&json!(40), Duration::from_secs(60), "state after cancel");
-    let arr = ev
-        .pointer("/result/structuredContent/value")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        arr.first().and_then(|v| v.as_bool()),
-        Some(true),
-        "no freeze stylesheet after a cancelled compare: {ev}"
-    );
-    assert_eq!(
-        arr.get(1).and_then(|v| v.as_bool()),
-        Some(reduce_baseline),
-        "motion preference unchanged from the pre-capture value after a cancelled compare: {ev}"
-    );
-
-    c.call(json!(41), "close", json!({}));
-    let _ = c.wait_id(&json!(41), Duration::from_secs(30), "close");
 }
 
 /// Cancellation in the ENTRY window (blocking item 1). The hooks make the race
@@ -1279,17 +1149,21 @@ fn cancel_in_the_entry_window_never_mutates() {
     c.call(json!(2), "navigate", json!({"url": fixture}));
     let nav = c.wait_id(&json!(2), Duration::from_secs(60), "navigate");
     assert!(nav.get("error").is_none(), "navigate: {nav}");
-    c.call(
-        json!(3),
-        "viewport",
-        json!({"width": 900, "height": 700, "deviceScaleFactor": 2}),
-    );
-    let vp = c.wait_id(&json!(3), Duration::from_secs(30), "viewport");
-    assert!(vp.get("error").is_none(), "viewport: {vp}");
-
     let reduce_baseline = motion_baseline(&mut c);
 
-    c.call(json!(10), "screenshot", json!({"deterministic": true}));
+    c.call(json!(4), "evaluate", json!({"expression": STATE}));
+    let pre_ev = c.wait_id(&json!(4), Duration::from_secs(60), "pre state");
+    let pre_arr = pre_ev
+        .pointer("/result/structuredContent/value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    c.call(
+        json!(10),
+        "screenshot",
+        json!({"deterministic": true, "width": 640, "height": 480}),
+    );
     std::thread::sleep(Duration::from_millis(250));
     c.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
@@ -1308,17 +1182,17 @@ fn cancel_in_the_entry_window_never_mutates() {
         .unwrap_or_default();
     assert_eq!(
         arr.first().and_then(|v| v.as_f64()),
-        Some(900.0),
+        pre_arr.first().and_then(|v| v.as_f64()),
         "width untouched: {ev}"
     );
     assert_eq!(
         arr.get(1).and_then(|v| v.as_f64()),
-        Some(700.0),
+        pre_arr.get(1).and_then(|v| v.as_f64()),
         "height untouched: {ev}"
     );
     assert_eq!(
         arr.get(2).and_then(|v| v.as_f64()),
-        Some(2.0),
+        pre_arr.get(2).and_then(|v| v.as_f64()),
         "deviceScaleFactor untouched: {ev}"
     );
     assert_eq!(
@@ -1337,8 +1211,6 @@ fn cancel_in_the_entry_window_never_mutates() {
          which is the lock-released-after-abort guarantee"
     );
 
-    c.call(json!(30), "viewport", json!({"reset": true}));
-    let _ = c.wait_id(&json!(30), Duration::from_secs(30), "viewport reset");
     c.call(json!(31), "close", json!({}));
     let _ = c.wait_id(&json!(31), Duration::from_secs(30), "close");
 }

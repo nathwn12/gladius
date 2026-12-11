@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+### Changed - Gladius Flash stripdown (breaking changes)
+
+- Tool surface reduced to 14 tools: navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, close. Server info title is now Gladius Flash; the server name stays gladius.
+- Removed the visual baseline tool; use screenshot with deterministic captures and checksums, plus assert_layout, as the substitute.
+- Removed the storage tool, the legacy snapshot mode, the embedded skills endpoint and its resources/skills capabilities, and the hover, select, key, upload, history, dialog, viewport, tabs and raw cdp tools; script-level equivalents run through evaluate.
+- Screenshot writes a file by default and returns path, bytes and checksum with no inline image unless inline is true; fmt, quality, max_px and scale options bound the payload.
+- Modern (2026-07-28) snapshot results return structuredContent only; unsupported protocol versions answer JSON-RPC -32022 with supported and requested versions.
+- The selftest subcommand is behind the selftest cargo feature and is not in the default release binary.
+
 ## [0.9.1] - 2026-12-05
 
 ### Fixed

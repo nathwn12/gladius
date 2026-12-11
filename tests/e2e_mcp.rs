@@ -223,7 +223,7 @@ fn e2e_mcp_fixture_flow() {
         "click toggled: {toggled_text}"
     );
 
-    let shot = c.call("screenshot", json!({}));
+    let shot = c.call("screenshot", json!({"inline": true}));
     assert!(shot.get("isError").is_none(), "screenshot ok: {shot}");
     let img = shot
         .get("content")

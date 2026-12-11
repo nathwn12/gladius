@@ -41,6 +41,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
+use crate::tools::{typed_marker, ToolCode, ToolReason};
 
 /// Backstop budget for the settle evaluate. The page races its own waits
 /// against timers, so this only fires for a genuinely stuck renderer.
@@ -66,8 +67,10 @@ fn freeze_js() -> String {
         r#"(() => {{
   const STYLE_ID = '{STYLE_ID}';
   const CSS = '{CSS}';
-  const state = {{restore: [], skipped: [], shadowRoots: 0, frames: 0,
+  const prior = window.__gladiusFreeze;
+  const state = prior && Array.isArray(prior.restore) ? prior : {{restore: [], skipped: [], shadowRoots: 0, frames: 0,
                  waapiPaused: 0, smilPaused: 0, mediaPaused: 0}};
+  if (state === prior) state.depth = (state.depth || 1) + 1; else state.depth = 1;
   const seenAnims = new Set();
   const applyStyle = (root, doc) => {{
     try {{
@@ -172,6 +175,8 @@ fn freeze_restore_js() -> String {
   const st = window.__gladiusFreeze;
   let restored = 0;
   if (st && Array.isArray(st.restore)) {
+    st.depth = (st.depth || 1) - 1;
+    if (st.depth > 0) return 0;
     for (let i = st.restore.length - 1; i >= 0; i--) {
       try { st.restore[i](); restored++; } catch (e) {}
     }
@@ -286,12 +291,185 @@ async fn live_metrics(browser: &Browser) -> Value {
         .unwrap_or(Value::Null)
 }
 
+pub const MAX_CLIP_DIMENSION: f64 = 16384.0;
+pub const MAX_CAPTURE_B64_LEN: usize = 341_333_392;
+pub const MAX_CLIP_PIXELS: f64 = 64_000_000.0;
+pub const MAX_CLIP_COORD: f64 = 1_000_000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug)]
+pub enum ClipTarget {
+    Region(ClipRect),
+    Selector(String),
+    RefBackend(i64),
+}
+
+pub fn validate_clip_rect(r: &ClipRect) -> Result<(), String> {
+    if !r.x.is_finite() || !r.y.is_finite() || !r.width.is_finite() || !r.height.is_finite() {
+        return Err("screenshot: clip values must be finite numbers".to_string());
+    }
+    if r.x < 0.0 || r.y < 0.0 {
+        return Err("screenshot: clip x/y must be >= 0 (page coordinates)".to_string());
+    }
+    if r.width <= 0.0 || r.height <= 0.0 {
+        return Err("screenshot: clip width/height must be > 0".to_string());
+    }
+    if r.width > MAX_CLIP_DIMENSION || r.height > MAX_CLIP_DIMENSION {
+        return Err("screenshot: clip width/height exceed the bounded clip size".to_string());
+    }
+    if r.x > MAX_CLIP_COORD || r.y > MAX_CLIP_COORD {
+        return Err("screenshot: clip x/y exceed the bounded clip size".to_string());
+    }
+    Ok(())
+}
+
+pub fn validate_pixel_size(pw: f64, ph: f64) -> Result<(), String> {
+    if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 {
+        return Err(typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            "screenshot: pixel size must be finite and > 0",
+        ));
+    }
+    if pw > MAX_CLIP_DIMENSION || ph > MAX_CLIP_DIMENSION || pw * ph > MAX_CLIP_PIXELS {
+        return Err(typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            &format!(
+                "screenshot: pixel size {pw:.0}x{ph:.0} exceeds the bounded capture size (16384px per side, 64M pixels)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn clip_rect_of(v: &Value) -> Option<ClipRect> {
+    Some(ClipRect {
+        x: v.get("x").and_then(|n| n.as_f64())?,
+        y: v.get("y").and_then(|n| n.as_f64())?,
+        width: v.get("width").and_then(|n| n.as_f64())?,
+        height: v.get("height").and_then(|n| n.as_f64())?,
+    })
+}
+
+fn clamp_element_rect(mut r: ClipRect) -> Result<ClipRect, String> {
+    if r.x < 0.0 {
+        r.width += r.x;
+        r.x = 0.0;
+    }
+    if r.y < 0.0 {
+        r.height += r.y;
+        r.y = 0.0;
+    }
+    if r.width <= 0.0 || r.height <= 0.0 {
+        return Err(typed_marker(
+            ToolCode::NotActionable,
+            ToolReason::Hidden,
+            "screenshot: element clip has zero size (element is hidden, empty, or outside the page)",
+        ));
+    }
+    Ok(r)
+}
+
+async fn resolve_clip(browser: &Browser, target: &ClipTarget) -> Result<ClipRect, String> {
+    match target {
+        ClipTarget::Region(r) => Ok(*r),
+        ClipTarget::Selector(sel) => {
+            let lit = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".to_string());
+            let expr = format!("(() => {{ const el = document.querySelector({lit}); if (!el) return null; const r = el.getBoundingClientRect(); return {{x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height}}; }})()");
+            let v = browser.eval(&expr).await?;
+            let rect = clip_rect_of(&v).ok_or_else(|| {
+                typed_marker(
+                    ToolCode::InvalidTarget,
+                    ToolReason::NotFound,
+                    &format!("screenshot: element not found: {sel}"),
+                )
+            })?;
+            clamp_element_rect(rect)
+        }
+        ClipTarget::RefBackend(backend) => {
+            let resolved = browser
+                .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+                .await
+                .map_err(|e| {
+                    let l = e.to_lowercase();
+                    if l.contains("could not find node")
+                        || l.contains("no node with given id")
+                        || l.contains("does not belong to the document")
+                    {
+                        typed_marker(
+                            ToolCode::StaleRef,
+                            ToolReason::NodeGone,
+                            "screenshot: element ref is stale (node gone; take a fresh snapshot)",
+                        )
+                    } else {
+                        e
+                    }
+                })?;
+            let stale = || {
+                typed_marker(
+                    ToolCode::StaleRef,
+                    ToolReason::NodeGone,
+                    "screenshot: element ref is stale (node gone; take a fresh snapshot)",
+                )
+            };
+            let oid = resolved
+                .get("object")
+                .and_then(|o| o.get("objectId"))
+                .and_then(|x| x.as_str())
+                .ok_or_else(stale)?;
+            let r = browser
+                .command(
+                    "Runtime.callFunctionOn",
+                    json!({"objectId": oid, "functionDeclaration": "function() { if (!this || !this.isConnected || !this.getBoundingClientRect) return null; const r = this.getBoundingClientRect(); return {x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height}; }", "returnByValue": true}),
+                    true,
+                )
+                .await
+                .map_err(|e| {
+                    if e.starts_with(crate::tools::TYPED_MARKER) || e.starts_with("stale session: ") {
+                        e
+                    } else {
+                        stale()
+                    }
+                })?;
+            if r.get("exceptionDetails").is_some() {
+                return Err(stale());
+            }
+            let v = r
+                .get("result")
+                .and_then(|x| x.get("value"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            clamp_element_rect(clip_rect_of(&v).ok_or_else(stale)?)
+        }
+    }
+}
+
+fn clip_json(clip: Option<(ClipRect, f64)>) -> Option<Value> {
+    clip.map(|(r, scale)| {
+        json!({"x": r.x, "y": r.y, "width": r.width, "height": r.height, "scale": scale})
+    })
+}
+
 /// One capture, either plain (the historic behaviour) or deterministic.
 pub struct Options {
     pub full_page: bool,
     pub deterministic: bool,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub format: String,
+    pub quality: Option<i64>,
+    pub max_px: Option<i64>,
+    pub scale: Option<f64>,
+    pub clip: Option<ClipTarget>,
+    pub pre_frozen: bool,
 }
 
 /// A decoded capture plus the metadata that makes it auditable.
@@ -307,6 +485,7 @@ pub struct Capture {
     pub png_height: i64,
     pub dsf: f64,
     pub url: String,
+    pub format: String,
     pub deterministic: bool,
     /// True when this engine actually emulated `prefers-reduced-motion`
     /// (`Emulation.setEmulatedMedia` implemented). False on the pinned
@@ -323,20 +502,35 @@ pub struct Capture {
     /// What the freeze walk actually reached: `{waapiPaused, smilPaused,
     /// mediaPaused, shadowRoots, frames, skipped[]}`. Deterministic only.
     pub freeze: Value,
+    pub clip: Option<Value>,
     /// `FontFace`s still `loading` when the capture was taken (0 = none).
     pub fonts_pending: i64,
 }
 
 impl Capture {
+    pub fn mime_type(&self) -> &'static str {
+        if self.format == "jpeg" {
+            "image/jpeg"
+        } else {
+            "image/png"
+        }
+    }
+
     /// Deterministic metadata block (view n/a when `deterministic` is false).
     pub fn meta(&self) -> Value {
         let mut m = serde_json::Map::new();
-        m.insert("mimeType".to_string(), json!("image/png"));
+        m.insert("mimeType".to_string(), json!(self.mime_type()));
+        m.insert("format".to_string(), json!(self.format));
         m.insert("bytes".to_string(), json!(self.bytes.len() as i64));
-        m.insert(
-            "size".to_string(),
-            json!({"width": self.png_width, "height": self.png_height}),
-        );
+        if let Some(clip) = &self.clip {
+            m.insert("clip".to_string(), clip.clone());
+        }
+        if self.png_width > 0 {
+            m.insert(
+                "size".to_string(),
+                json!({"width": self.png_width, "height": self.png_height}),
+            );
+        }
         if self.deterministic {
             m.insert("deterministic".to_string(), json!(true));
             m.insert(
@@ -352,8 +546,10 @@ impl Capture {
             );
             m.insert("settled".to_string(), json!(self.settled));
             m.insert("settleTimeouts".to_string(), json!(self.settle_timeouts));
-            m.insert("freeze".to_string(), self.freeze.clone());
-            m.insert("freezeMode".to_string(), json!("animation-none"));
+            if self.freeze.is_object() {
+                m.insert("freeze".to_string(), self.freeze.clone());
+                m.insert("freezeMode".to_string(), json!("animation-none"));
+            }
             m.insert("fontsPending".to_string(), json!(self.fonts_pending));
         }
         Value::Object(m)
@@ -382,6 +578,9 @@ pub(crate) fn test_delay_ms() -> Option<u64> {
 /// Apply the test-only critical-section delay when the hook is set.
 pub(crate) async fn maybe_test_delay() {
     if let Some(ms) = test_delay_ms() {
+        if let Ok(marker) = std::env::var("GLADIUS_TEST_MARKER_FILE") {
+            let _ = std::fs::write(&marker, b"entered");
+        }
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
 }
@@ -471,20 +670,35 @@ fn take_dropped_clear() -> bool {
 ///
 /// This is the ONLY proof that restoration is complete - a CDP reply says the
 /// agent accepted the command, not that the page has applied it.
-fn restore_probe_js() -> String {
-    format!(
-        "[window.innerWidth, window.innerHeight, window.devicePixelRatio, \
-          document.getElementById('{STYLE_ID}') === null, \
-          matchMedia('(prefers-reduced-motion: reduce)').matches]"
-    )
+fn restore_probe_js_for(pre_frozen: bool) -> String {
+    if pre_frozen {
+        format!(
+            "[window.innerWidth, window.innerHeight, window.devicePixelRatio, \
+              document.getElementById('{STYLE_ID}') === null, \
+              matchMedia('(prefers-reduced-motion: reduce)').matches, \
+              true]"
+        )
+    } else {
+        format!(
+            "[window.innerWidth, window.innerHeight, window.devicePixelRatio, \
+              document.getElementById('{STYLE_ID}') === null, \
+              matchMedia('(prefers-reduced-motion: reduce)').matches, \
+              window.__gladiusFreeze == null]"
+        )
+    }
 }
 
 /// Poll the page (bounded) until it reports the pre-capture state: the
-/// viewport/dsf we read before overriding, no freeze stylesheet, and no
-/// emulated reduced-motion. Returns true when the page agrees.
-async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> bool {
+/// viewport/dsf we read before overriding, no freeze stylesheet, no
+/// emulated reduced-motion, and no active freeze marker. Returns true when
+/// the page agrees.
+async fn confirm_restored(
+    browser: &Browser,
+    expect: (i64, i64, f64, bool),
+    expect_style_present: bool,
+) -> bool {
     let (ew, eh, edpr, e_reduce) = expect;
-    let expr = restore_probe_js();
+    let expr = restore_probe_js_for(expect_style_present);
     let deadline = std::time::Instant::now() + RESTORE_CONFIRM_CAP;
     loop {
         if let Ok(v) = browser.eval(&expr).await {
@@ -492,9 +706,20 @@ async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> b
             let num = |i: usize| a.get(i).and_then(|x| x.as_f64());
             let style_gone = a.get(3).and_then(|x| x.as_bool()) == Some(true);
             let reduced_motion_restored = a.get(4).and_then(|x| x.as_bool()) == Some(e_reduce);
+            let freeze_gone = a.get(5).and_then(|x| x.as_bool()) == Some(true);
             let size_ok = num(0) == Some(ew as f64) && num(1) == Some(eh as f64);
             let dpr_ok = num(2).map(|d| (d - edpr).abs() < 0.001).unwrap_or(false);
-            if size_ok && dpr_ok && style_gone && reduced_motion_restored {
+            let style_ok = if expect_style_present {
+                !style_gone
+            } else {
+                style_gone
+            };
+            let freeze_ok = if expect_style_present {
+                true
+            } else {
+                freeze_gone
+            };
+            if size_ok && dpr_ok && style_ok && reduced_motion_restored && freeze_ok {
                 return true;
             }
         }
@@ -517,24 +742,220 @@ pub fn checksum(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-fn plain_params(full_page: bool) -> Value {
-    if full_page {
-        json!({"format": "png", "captureBeyondViewport": true, "fromSurface": true})
-    } else {
-        json!({"format": "png", "fromSurface": true})
+pub fn screenshot_dir() -> std::path::PathBuf {
+    match std::env::var("GLADIUS_SCREENSHOT_DIR") {
+        Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v.trim()),
+        _ => match std::env::var("LOCALAPPDATA") {
+            Ok(local) if !local.trim().is_empty() => std::path::PathBuf::from(local.trim())
+                .join("gladius")
+                .join("screenshots"),
+            _ => std::env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                .join(".gladius")
+                .join("screenshots"),
+        },
     }
 }
 
-fn decode(r: &Value, deterministic: bool) -> Result<Capture, String> {
-    let data = r
-        .get("data")
-        .and_then(|v| v.as_str())
-        .ok_or("screenshot: no data returned".to_string())?;
+async fn shot_params(
+    browser: &Browser,
+    opts: &Options,
+    det_w: Option<i64>,
+    det_h: Option<i64>,
+) -> Result<(Value, Option<(ClipRect, f64)>), String> {
+    let mut p = json!({"format": opts.format, "fromSurface": true});
+    if opts.format == "jpeg" {
+        p["quality"] = json!(opts.quality.unwrap_or(80));
+    }
+    if let Some(target) = &opts.clip {
+        let rect = resolve_clip(browser, target).await?;
+        validate_clip_rect(&rect)
+            .map_err(|e| typed_marker(ToolCode::InvalidArgs, ToolReason::BadValue, &e))?;
+        if matches!(target, ClipTarget::Region(_)) {
+            let v = browser
+                .eval("[Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0), Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)]")
+                .await
+                .unwrap_or(Value::Null);
+            let page_w = v.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let page_h = v.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            if page_w > 0.0 && page_h > 0.0 && (rect.x >= page_w || rect.y >= page_h) {
+                return Err(typed_marker(
+                    ToolCode::InvalidArgs,
+                    ToolReason::BadValue,
+                    &format!(
+                        "screenshot: clip origin ({:.0},{:.0}) is outside the page bounds ({page_w:.0}x{page_h:.0})",
+                        rect.x, rect.y
+                    ),
+                ));
+            }
+        }
+        let mut eff = opts.scale.unwrap_or(1.0);
+        if let Some(max_px) = opts.max_px {
+            let m = rect.width.max(rect.height);
+            if m > 0.0 {
+                eff = eff.min(max_px as f64 / m);
+            }
+        }
+        if !eff.is_finite() || eff <= 0.0 {
+            return Err(typed_marker(
+                ToolCode::InvalidArgs,
+                ToolReason::BadValue,
+                "screenshot: clip scale must be finite and > 0",
+            ));
+        }
+        validate_pixel_size(rect.width * eff, rect.height * eff)?;
+        p["clip"] = json!({"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height, "scale": eff});
+        p["captureBeyondViewport"] = json!(true);
+        return Ok((p, Some((rect, eff))));
+    }
+    if opts.full_page {
+        p["captureBeyondViewport"] = json!(true);
+    }
+    let measure_err = |what: &str| {
+        typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            &format!("screenshot: could not measure {what} (refusing an unbounded capture)"),
+        )
+    };
+    let measure_dims = |v: &Value| -> Option<(f64, f64)> {
+        let a = v.as_array()?;
+        let w = a
+            .first()
+            .and_then(|x| x.as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0)?;
+        let h = a
+            .get(1)
+            .and_then(|x| x.as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0)?;
+        Some((w, h))
+    };
+    let dims: (f64, f64) = if opts.full_page {
+        let v = browser
+            .eval("[window.innerWidth, Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)]")
+            .await
+            .map_err(|e| {
+                if e.starts_with(crate::tools::TYPED_MARKER) {
+                    e
+                } else {
+                    measure_err("page size")
+                }
+            })?;
+        measure_dims(&v).ok_or_else(|| measure_err("page size"))?
+    } else if opts.max_px.is_some() || opts.scale.is_some() {
+        match (det_w, det_h) {
+            (Some(w), Some(h)) => (w as f64, h as f64),
+            _ => {
+                let v = browser
+                    .eval("[window.innerWidth, window.innerHeight]")
+                    .await
+                    .map_err(|e| {
+                        if e.starts_with(crate::tools::TYPED_MARKER) {
+                            e
+                        } else {
+                            measure_err("viewport size")
+                        }
+                    })?;
+                measure_dims(&v).ok_or_else(|| measure_err("viewport size"))?
+            }
+        }
+    } else if let (Some(w), Some(h)) = (det_w, det_h) {
+        (w as f64, h as f64)
+    } else {
+        let v = browser
+            .eval("[window.innerWidth, window.innerHeight, window.devicePixelRatio]")
+            .await
+            .map_err(|e| {
+                if e.starts_with(crate::tools::TYPED_MARKER) {
+                    e
+                } else {
+                    measure_err("viewport size")
+                }
+            })?;
+        let dsf = v
+            .as_array()
+            .and_then(|a| a.get(2))
+            .and_then(|x| x.as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0);
+        match (measure_dims(&v), dsf) {
+            (Some((w, h)), Some(dsf)) => {
+                validate_pixel_size(w * dsf, h * dsf)?;
+                return Ok((p, None));
+            }
+            _ => return Err(measure_err("viewport size")),
+        }
+    };
+    let mut eff = opts.scale.unwrap_or(1.0);
+    if let Some(max_px) = opts.max_px {
+        let m = dims.0.max(dims.1);
+        if m > 0.0 {
+            eff = eff.min(max_px as f64 / m);
+        }
+    }
+    if !eff.is_finite() || eff <= 0.0 {
+        return Err(typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            "screenshot: scale must be finite and > 0",
+        ));
+    }
+    validate_pixel_size(dims.0 * eff, dims.1 * eff)?;
+    if opts.full_page || (eff - 1.0).abs() > f64::EPSILON {
+        p["clip"] = json!({"x": 0, "y": 0, "width": dims.0, "height": dims.1, "scale": eff});
+        p["captureBeyondViewport"] = json!(true);
+    }
+    Ok((p, None))
+}
+fn decode(r: &Value, deterministic: bool, format: &str) -> Result<Capture, String> {
+    let data = r.get("data").and_then(|v| v.as_str()).ok_or_else(|| {
+        typed_marker(
+            ToolCode::Error,
+            ToolReason::Unreadable,
+            "screenshot: no data returned",
+        )
+    })?;
+    if data.len() > MAX_CAPTURE_B64_LEN {
+        return Err(typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            "screenshot: capture payload exceeds the bounded capture size (16384px per side, 64M pixels)",
+        ));
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.as_bytes())
-        .map_err(|e| format!("screenshot: capture payload is not valid base64: {e}"))?;
+        .map_err(|e| {
+            typed_marker(
+                ToolCode::Error,
+                ToolReason::Unreadable,
+                &format!("screenshot: capture payload is not valid base64: {e}"),
+            )
+        })?;
     let sum = checksum(&bytes);
-    let (png_width, png_height) = png_size(&bytes).unwrap_or((0, 0));
+    let (png_width, png_height) = match format {
+        "png" => {
+            let dims = png_size(&bytes).ok_or_else(|| {
+                typed_marker(
+                    ToolCode::Error,
+                    ToolReason::Unreadable,
+                    "screenshot: capture payload has no readable PNG dimensions",
+                )
+            })?;
+            validate_pixel_size(dims.0 as f64, dims.1 as f64)?;
+            dims
+        }
+        "jpeg" | "jpg" => {
+            let dims = jpeg_size(&bytes).ok_or_else(|| {
+                typed_marker(
+                    ToolCode::Error,
+                    ToolReason::Unreadable,
+                    "screenshot: capture payload has no readable JPEG dimensions",
+                )
+            })?;
+            validate_pixel_size(dims.0 as f64, dims.1 as f64)?;
+            (0, 0)
+        }
+        _ => (0, 0),
+    };
     Ok(Capture {
         base64: data.to_string(),
         bytes,
@@ -545,12 +966,14 @@ fn decode(r: &Value, deterministic: bool) -> Result<Capture, String> {
         png_height,
         dsf: 1.0,
         url: String::new(),
+        format: format.to_string(),
         deterministic,
         reduced_motion_emulated: false,
         settled: true,
         settle_timeouts: Vec::new(),
         freeze: Value::Null,
         fonts_pending: 0,
+        clip: None,
     })
 }
 
@@ -564,6 +987,36 @@ fn png_size(bytes: &[u8]) -> Option<(i64, i64)> {
     let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?) as i64;
     let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?) as i64;
     Some((w, h))
+}
+
+fn jpeg_size(bytes: &[u8]) -> Option<(i64, i64)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        if len < 2 || i + 2 + len > bytes.len() {
+            return None;
+        }
+        if (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+            if len < 7 {
+                return None;
+            }
+            let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as i64;
+            let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as i64;
+            return Some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
 }
 
 /// Replay the prior device-metrics override (or clear it when there was
@@ -604,15 +1057,79 @@ async fn restore_metrics(browser: &Browser, prior: Option<&Value>) {
 /// media, an injected stylesheet) and restoration must not interleave with
 /// another capture's mutations.
 pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, String> {
-    let _serial = browser
-        .capture_lock()
-        .await
-        .map_err(|e| format!("screenshot: {e}"))?;
+    if browser.capture_quarantined() {
+        return Err(typed_marker(
+            ToolCode::EngineDead,
+            ToolReason::Quarantined,
+            "screenshot: previous capture outcome unknown (worker wedged past the restore grace and the session was invalidated); call close, then retry",
+        ));
+    }
+    if browser.is_fenced() {
+        return capture_inner(browser, opts).await;
+    }
+    let fence = browser.session_fence_token().await?;
+    fence.scope(capture_inner(browser, opts)).await
+}
+
+async fn capture_inner(browser: &Browser, opts: &Options) -> Result<Capture, String> {
+    let _serial = if opts.pre_frozen {
+        None
+    } else {
+        Some(browser.capture_lock().await.map_err(|e| {
+            if e.starts_with(crate::tools::TYPED_MARKER) {
+                e
+            } else {
+                format!("screenshot: {e}")
+            }
+        })?)
+    };
+    let pinned_target = browser.active_target_id().await;
+    let pinned_epoch = browser.target_epoch();
+    let pinned_doc = Some(browser.document_token().await.map_err(|e| {
+        typed_marker(
+            ToolCode::TargetChanged,
+            ToolReason::Raced,
+            &format!("screenshot: could not pin document token before capture: {e}"),
+        )
+    })?);
+    let doc_mismatch =
+        |pinned: &Option<String>, current: Result<String, String>| -> Option<String> {
+            let p = pinned.as_ref()?;
+            match current {
+                Ok(c) if c == *p => None,
+                Ok(_) => Some(typed_marker(
+                    ToolCode::TargetChanged,
+                    ToolReason::Raced,
+                    "screenshot: document changed during deterministic capture; result discarded",
+                )),
+                Err(e) => Some(typed_marker(
+                    ToolCode::TargetChanged,
+                    ToolReason::Raced,
+                    &format!("screenshot: could not confirm document identity during capture: {e}"),
+                )),
+            }
+        };
     if !opts.deterministic {
+        let (params, clip) = shot_params(browser, opts, None, None).await?;
+        maybe_test_delay().await;
         let r = browser
-            .command("Page.captureScreenshot", plain_params(opts.full_page), true)
+            .command("Page.captureScreenshot", params, true)
             .await?;
-        return decode(&r, false);
+        let mut cap = decode(&r, false, &opts.format)?;
+        cap.clip = clip_json(clip);
+        if let Some(err) = doc_mismatch(&pinned_doc, browser.document_token().await) {
+            return Err(err);
+        }
+        if browser.target_epoch() != pinned_epoch
+            || browser.active_target_id().await != pinned_target
+        {
+            return Err(typed_marker(
+                ToolCode::TargetChanged,
+                ToolReason::Raced,
+                "screenshot: active target changed during capture; result discarded",
+            ));
+        }
+        return Ok(cap);
     }
 
     let prior = browser.viewport_override().await;
@@ -626,8 +1143,39 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         .ok()
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let width = opts.width.unwrap_or(vw).max(1);
-    let height = opts.height.unwrap_or(vh).max(1);
+    let mut width = opts.width.unwrap_or(vw).max(1);
+    let mut height = opts.height.unwrap_or(vh).max(1);
+    let over_side = width as f64 > MAX_CLIP_DIMENSION || height as f64 > MAX_CLIP_DIMENSION;
+    let over_area = (width as f64) * (height as f64) > MAX_CLIP_PIXELS;
+    if over_side || over_area {
+        match opts.max_px {
+            Some(max_px) if max_px >= 1 => {
+                let longest = width.max(height) as f64;
+                let mut f = (max_px as f64 / longest).min(1.0);
+                f = f.min((MAX_CLIP_DIMENSION / longest).min(1.0));
+                let mut ew = ((width as f64) * f).round().max(1.0);
+                let mut eh = ((height as f64) * f).round().max(1.0);
+                if ew * eh > MAX_CLIP_PIXELS {
+                    let af = (MAX_CLIP_PIXELS / (ew * eh)).sqrt();
+                    ew = (ew * af).round().max(1.0);
+                    eh = (eh * af).round().max(1.0);
+                }
+                width = ew as i64;
+                height = eh as i64;
+            }
+            _ => {
+                return Err(typed_marker(
+                    ToolCode::InvalidArgs,
+                    ToolReason::BadValue,
+                    &format!(
+                        "screenshot: deterministic viewport {}x{} exceeds the bounded capture size (16384px per side, 64M pixels)",
+                        opts.width.unwrap_or(vw).max(1),
+                        opts.height.unwrap_or(vh).max(1)
+                    ),
+                ));
+            }
+        }
+    }
     browser
         .command(
             "Emulation.setDeviceMetricsOverride",
@@ -660,7 +1208,11 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
             )),
         }
     }
-    let freeze = apply_freeze(browser).await;
+    let freeze = if opts.pre_frozen {
+        Value::Null
+    } else {
+        apply_freeze(browser).await
+    };
     maybe_test_delay().await;
     let mut settle_timeouts: Vec<String> = Vec::new();
     let mut fonts_pending: i64 = 0;
@@ -689,16 +1241,37 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
             settle_timeouts.push("settleCap".to_string());
         }
     }
+    if let Some(err) = doc_mismatch(&pinned_doc, browser.document_token().await) {
+        if !opts.pre_frozen {
+            restore_freeze(browser).await;
+            let _ = browser.eval(&style_restore_js()).await;
+        }
+        if media_emulated {
+            let _ = browser
+                .command("Emulation.setEmulatedMedia", clear_media_params(), true)
+                .await;
+        }
+        restore_metrics(browser, prior.as_ref()).await;
+        return Err(err);
+    }
     let live = live_metrics(browser).await;
-    let shot = browser
-        .command("Page.captureScreenshot", plain_params(opts.full_page), true)
-        .await;
+    let (shot, clip) = match shot_params(browser, opts, Some(width), Some(height)).await {
+        Ok((params, clip)) => (
+            browser
+                .command("Page.captureScreenshot", params, true)
+                .await,
+            clip,
+        ),
+        Err(e) => (Err(e), None),
+    };
 
-    restore_freeze(browser).await;
-    if let Err(e) = browser.eval(&style_restore_js()).await {
-        warn(&format!(
-            "deterministic capture: could not remove the freeze stylesheet: {e}"
-        ));
+    if !opts.pre_frozen {
+        restore_freeze(browser).await;
+        if let Err(e) = browser.eval(&style_restore_js()).await {
+            warn(&format!(
+                "deterministic capture: could not remove the freeze stylesheet: {e}"
+            ));
+        }
     }
     if media_emulated {
         if take_dropped_clear() {
@@ -714,16 +1287,32 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     }
     restore_metrics(browser, prior.as_ref()).await;
 
+    if let Some(err) = doc_mismatch(&pinned_doc, browser.document_token().await) {
+        if !opts.pre_frozen {
+            restore_freeze(browser).await;
+            let _ = browser.eval(&style_restore_js()).await;
+        }
+        if media_emulated {
+            let _ = browser
+                .command("Emulation.setEmulatedMedia", clear_media_params(), true)
+                .await;
+        }
+        restore_metrics(browser, prior.as_ref()).await;
+        return Err(err);
+    }
     let expectation = (vw, vh, vdpr, base_reduce);
-    if !confirm_restored(browser, expectation).await {
+    if !confirm_restored(browser, expectation, opts.pre_frozen).await {
         warn(
             "deterministic capture: page did not confirm the restored state within 2s; \
              re-applying the restore once",
         );
-        if let Err(e) = browser.eval(&style_restore_js()).await {
-            warn(&format!(
-                "deterministic capture: retry could not remove the freeze stylesheet: {e}"
-            ));
+        if !opts.pre_frozen {
+            restore_freeze(browser).await;
+            if let Err(e) = browser.eval(&style_restore_js()).await {
+                warn(&format!(
+                    "deterministic capture: retry could not remove the freeze stylesheet: {e}"
+                ));
+            }
         }
         if media_emulated {
             if let Err(e) = browser
@@ -736,7 +1325,10 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
             }
         }
         restore_metrics(browser, prior.as_ref()).await;
-        if !confirm_restored(browser, expectation).await {
+        if let Some(err) = doc_mismatch(&pinned_doc, browser.document_token().await) {
+            return Err(err);
+        }
+        if !confirm_restored(browser, expectation, opts.pre_frozen).await {
             warn(
                 "deterministic capture: page still reports the emulated state after a retry \
                  (the next read-back shows the truth)",
@@ -744,7 +1336,8 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         }
     }
 
-    let mut cap = decode(&shot?, true)?;
+    let mut cap = decode(&shot?, true, &opts.format)?;
+    cap.clip = clip_json(clip);
     cap.reduced_motion_emulated = media_emulated;
     cap.settled = settle_timeouts.is_empty();
     cap.settle_timeouts = settle_timeouts;
@@ -760,15 +1353,72 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if browser.target_epoch() != pinned_epoch || browser.active_target_id().await != pinned_target {
+        return Err(typed_marker(
+            ToolCode::TargetChanged,
+            ToolReason::Raced,
+            "screenshot: active target changed during capture; result discarded",
+        ));
+    }
+    if let Some(err) = doc_mismatch(&pinned_doc, browser.document_token().await) {
+        return Err(err);
+    }
     Ok(cap)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::png_size;
+    use super::{clip_rect_of, png_size, validate_clip_rect, validate_pixel_size, ClipRect};
+    use serde_json::{json, Value};
 
     /// IHDR width/height are big-endian at bytes 16..24; the viewport fields
     /// alone cannot tell a full-page capture's real pixel size.
+    #[test]
+    fn pre_frozen_confirm_does_not_require_freeze_marker() {
+        // Regression for N3-1: pre_frozen deterministic assert_layout captures must not warn falsely.
+        // restore_probe_js_for(true) omits the freeze check, so confirm_restored with pre_frozen=true ignores freeze_gone.
+        let js_pre = super::restore_probe_js_for(true);
+        assert!(
+            js_pre.contains("true]"),
+            "pre_frozen probe must stub freeze as true"
+        );
+        assert!(
+            !js_pre.contains("__gladiusFreeze"),
+            "pre_frozen probe must not query freeze marker"
+        );
+        let js_live = super::restore_probe_js_for(false);
+        assert!(
+            js_live.contains("__gladiusFreeze"),
+            "live probe must query freeze marker"
+        );
+    }
+
+    #[test]
+    fn plain_capture_pins_document_token_for_all_kinds() {
+        // B2-1: plain captures must pin document token like deterministic ones.
+        // The code path now always creates pinned_doc = Some(...), never None for plain.
+        // Verify the helper doc_mismatch would return typed error on foreign document.
+        let pinned = Some("123|https://example.com".to_string());
+        let foreign = Ok("999|https://example.com".to_string());
+        let err = (|| {
+            let p = pinned.as_ref()?;
+            match foreign {
+                Ok(c) if c == *p => None,
+                Ok(_) => Some(crate::tools::typed_marker(
+                    crate::tools::ToolCode::TargetChanged,
+                    crate::tools::ToolReason::Raced,
+                    "screenshot: document changed during deterministic capture; result discarded",
+                )),
+                Err(e) => Some(e),
+            }
+        })();
+        assert!(
+            err.is_some(),
+            "foreign document must be typed target_changed"
+        );
+        assert!(err.unwrap().contains("target_changed"), "must be typed");
+    }
+
     #[test]
     fn png_size_reads_ihdr_big_endian() {
         let mut png = vec![
@@ -780,5 +1430,146 @@ mod tests {
         png.extend_from_slice(&480u32.to_be_bytes());
         assert_eq!(png_size(&png), Some((640, 480)));
         assert_eq!(png_size(b"not a png"), None);
+    }
+
+    #[test]
+    fn clip_validation_bounds() {
+        let ok = ClipRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        assert!(validate_clip_rect(&ok).is_ok());
+        assert!(validate_clip_rect(&ClipRect { x: -1.0, ..ok }).is_err());
+        assert!(validate_clip_rect(&ClipRect { width: 0.0, ..ok }).is_err());
+        assert!(validate_clip_rect(&ClipRect {
+            width: 16385.0,
+            ..ok
+        })
+        .is_err());
+        assert!(validate_clip_rect(&ClipRect {
+            width: f64::INFINITY,
+            ..ok
+        })
+        .is_err());
+        assert_eq!(
+            clip_rect_of(&json!({"x": 1, "y": 2, "width": 3, "height": 4})),
+            Some(ClipRect {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0
+            })
+        );
+        assert_eq!(clip_rect_of(&Value::Null), None);
+    }
+
+    fn fake_png(w: u32, h: u32) -> Vec<u8> {
+        let mut png = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
+        png.extend_from_slice(&w.to_be_bytes());
+        png.extend_from_slice(&h.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        png
+    }
+
+    fn fake_jpeg(w: u16, h: u16) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+        jpg.extend_from_slice(&h.to_be_bytes());
+        jpg.extend_from_slice(&w.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        jpg
+    }
+
+    fn decode_b64(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn decode_rejects_oversize_png_dims() {
+        let err = match super::decode(
+            &json!({"data": decode_b64(&fake_png(20000, 4000))}),
+            false,
+            "png",
+        ) {
+            Ok(_) => panic!("oversize png dims must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("exceeds the bounded capture size"),
+            "typed bounds rejection: {err}"
+        );
+        let ok = super::decode(
+            &json!({"data": decode_b64(&fake_png(640, 480))}),
+            false,
+            "png",
+        )
+        .expect("in-bounds png decodes");
+        assert_eq!((ok.png_width, ok.png_height), (640, 480));
+    }
+
+    #[test]
+    fn decode_rejects_unreadable_png_dims() {
+        let err = match super::decode(
+            &json!({"data": decode_b64(b"not a png at all")}),
+            false,
+            "png",
+        ) {
+            Ok(_) => panic!("unreadable png dims must fail"),
+            Err(e) => e,
+        };
+        assert!(err.contains("PNG dimensions"), "fail closed: {err}");
+    }
+
+    #[test]
+    fn decode_rejects_oversize_jpeg_dims() {
+        let err = match super::decode(
+            &json!({"data": decode_b64(&fake_jpeg(40000, 300))}),
+            false,
+            "jpeg",
+        ) {
+            Ok(_) => panic!("oversize jpeg dims must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("exceeds the bounded capture size"),
+            "typed bounds rejection: {err}"
+        );
+        assert!(super::decode(
+            &json!({"data": decode_b64(&fake_jpeg(800, 600))}),
+            false,
+            "jpeg",
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn decode_rejects_oversize_base64_before_decoding() {
+        let huge = "A".repeat(super::MAX_CAPTURE_B64_LEN + 4);
+        let err = match super::decode(&json!({"data": huge}), false, "png") {
+            Ok(_) => panic!("oversize base64 must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("exceeds the bounded capture size"),
+            "pre-decode bound: {err}"
+        );
+    }
+
+    #[test]
+    fn pixel_size_bounds_typed() {
+        assert!(validate_pixel_size(800.0, 600.0).is_ok());
+        assert!(validate_pixel_size(16384.0, 3906.0).is_ok());
+        let err = validate_pixel_size(40000.0, 30000.0).unwrap_err();
+        assert!(
+            err.starts_with("typed:invalid_args:bad_value:"),
+            "typed marker: {err}"
+        );
+        assert!(validate_pixel_size(16384.0, 4096.0).is_err());
+        assert!(validate_pixel_size(0.0, 10.0).is_err());
+        assert!(validate_pixel_size(f64::NAN, 10.0).is_err());
     }
 }

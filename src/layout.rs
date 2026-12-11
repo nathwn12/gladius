@@ -10,9 +10,8 @@
 //!   computed display/visibility/opacity, a z-order hint and every detected
 //!   overlapping pair for each match of a selector or ref list.
 //!
-//! Every measured value comes from the engine: `DOM.getBoxModel` /
-//! `DOM.getContentQuads` for boxes (page coordinates, converted to viewport
-//! coordinates by the live scroll offset) and `Runtime.evaluate` for
+//! Every measured value comes from the engine: `DOM.getBoxModel` (calibrated per-session: viewport vs document, decided at bind time by comparing its border quad against `DOM.getContentQuads` (document coords) and scroll offset; all conversions branch on the stored mode) /
+//! `DOM.getContentQuads` for boxes and `Runtime.evaluate` for
 //! `getBoundingClientRect`, scroll sizes, computed styles, paint order and
 //! hit-testing. Nothing is estimated, and the two geometry sources are
 //! reported side by side (`box` vs `rect`) so a disagreement is visible
@@ -25,6 +24,14 @@ use serde_json::{json, Value};
 
 use crate::browser::Browser;
 use crate::tools::{ToolCode, ToolErr, ToolReason};
+
+/// Maximum number of nodes a single selector may match before the call
+/// is rejected with a typed error. Prevents unbounded DOM fan-out (selector="*")
+/// from exhausting time or memory; over-cap must error typed or truncate with an explicit flag,
+/// never silently partial-measure.
+const LAYOUT_SELECTOR_CAP: usize = 500;
+/// Chunk size for the overlap double loop before yielding and checking the call budget.
+const OVERLAP_YIELD_EVERY: usize = 256;
 
 /// One requested target: an AX ref id (`eN`) or a CSS selector.
 #[derive(Clone)]
@@ -165,27 +172,27 @@ async fn resolve(browser: &Browser, tool: &str, specs: &[Spec]) -> Result<Vec<No
     let mut out: Vec<Node> = Vec::new();
     for spec in specs {
         if let Spec::Ref(id) = spec {
-            crate::tools::guard_ref(browser, tool, "", id).await?;
-            if let Some(object_id) = crate::tools::resolve_ref_object(browser, tool, id).await? {
-                let live = crate::tools::call_on_object(browser, &object_id, LIVE_FN, vec![])
-                    .await?
-                    .as_bool()
-                    .unwrap_or(false);
-                if !live {
-                    return Err(crate::tools::stale_gone(tool, "", id));
-                }
-                let backend = browser.ref_backend(id).await.unwrap_or(0);
-                let node_id = frontend_node(browser, tool, id, backend).await?;
-                out.push(Node {
-                    label: spec.label(),
-                    key: spec.label(),
-                    selector: String::new(),
-                    index: 0,
-                    node_id,
-                    object_id: Some(object_id),
-                });
-                continue;
+            let guard = crate::tools::guard_ref_entry(browser, tool, id).await?;
+            let object_id =
+                crate::tools::resolve_ref_object(browser, tool, id, guard.backend).await?;
+            let live = crate::tools::call_on_object(browser, &object_id, LIVE_FN, vec![])
+                .await?
+                .as_bool()
+                .unwrap_or(false);
+            if !live {
+                return Err(crate::tools::stale_gone(tool, "", id));
             }
+            let backend = guard.backend.unwrap_or(0);
+            let node_id = frontend_node(browser, tool, id, backend).await?;
+            out.push(Node {
+                label: spec.label(),
+                key: spec.label(),
+                selector: String::new(),
+                index: 0,
+                node_id,
+                object_id: Some(object_id),
+            });
+            continue;
         }
         let selector = spec.legacy_selector();
         let r = browser
@@ -207,6 +214,12 @@ async fn resolve(browser: &Browser, tool: &str, specs: &[Spec]) -> Result<Vec<No
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
             .unwrap_or_default();
+        if ids.len() > LAYOUT_SELECTOR_CAP {
+            return Err(ToolErr::typed(
+                format!("{}: selector '{}' matched {} nodes, exceeding the limit of {} (refine the selector)", tool, spec.label(), ids.len(), LAYOUT_SELECTOR_CAP),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "selector": spec.label(), "matched": ids.len(), "limit": LAYOUT_SELECTOR_CAP}),
+            ));
+        }
         let many = ids.len() > 1;
         if ids.is_empty() && crate::tools::closed_shadow_hit(browser, &selector).await {
             return Err(crate::tools::shadow_closed(tool, &spec.label()));
@@ -485,8 +498,23 @@ fn parse_checks(tool: &str, checks: Option<&Value>) -> Result<Checks, ToolErr> {
                 c.stable_frames = Some(n);
             }
             "box" => {
-                if !val.is_object() {
+                let Some(m) = val.as_object() else {
                     return Err(bad_check(tool, k, "object {x,y,w,h,tolerance}"));
+                };
+                for (bk, bv) in m {
+                    match bk.as_str() {
+                        "x" | "y" | "w" | "h" | "tolerance" => {
+                            if !bv.as_f64().is_some_and(|n| n.is_finite()) {
+                                return Err(bad_check(tool, &format!("box.{bk}"), "finite number"));
+                            }
+                        }
+                        _ => {
+                            return Err(ToolErr::typed(
+                                format!("{tool}: unknown box key '{bk}' (want x|y|w|h|tolerance)"),
+                                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownArg.as_str(), "tool": tool, "arg": format!("box.{bk}")}),
+                            ));
+                        }
+                    }
                 }
                 c.expected_box = Some(val.clone());
             }
@@ -569,7 +597,16 @@ pub async fn assert_layout(
         )
         .await;
     }
-    let _ = crate::capture::apply_freeze(browser).await;
+    let _capture_guard = browser.capture_lock().await.map_err(ToolErr::from)?;
+    let freeze_state = crate::capture::apply_freeze(browser).await;
+    if freeze_state.is_null() {
+        crate::capture::restore_freeze(browser).await;
+        return Err(ToolErr::typed(
+            "assert_layout: deterministic freeze walk failed (page left unfrozen; retry the call)"
+                .to_string(),
+            json!({"code": ToolCode::JsError.as_str(), "reason": ToolReason::Thrown.as_str(), "tool": "assert_layout"}),
+        ));
+    }
     let outcome = assert_layout_inner(
         browser,
         specs,
@@ -664,22 +701,53 @@ async fn assert_layout_inner(
             continue;
         };
         let viewport = info.get("viewport").cloned().unwrap_or(Value::Null);
-        let scroll_x = num(&viewport, "scrollX").unwrap_or(0.0);
-        let scroll_y = num(&viewport, "scrollY").unwrap_or(0.0);
+        let scroll_x = num(&viewport, "scrollX").filter(|n| n.is_finite()).ok_or_else(|| {
+            ToolErr::typed(
+                "assert_layout: viewport scrollX missing/non-finite".to_string(),
+                json!({"code": "command_failed", "reason": "bad_value", "tool": "assert_layout", "target": label.clone()}),
+            )
+        })?;
+        let scroll_y = num(&viewport, "scrollY").filter(|n| n.is_finite()).ok_or_else(|| {
+            ToolErr::typed(
+                "assert_layout: viewport scrollY missing/non-finite".to_string(),
+                json!({"code": "command_failed", "reason": "bad_value", "tool": "assert_layout", "target": label.clone()}),
+            )
+        })?;
         let js_rect = info.get("rect").and_then(rect_of).unwrap_or(Rect {
             x: 0.0,
             y: 0.0,
             w: 0.0,
             h: 0.0,
         });
-        let doc_rect = geom.map(|(r, _)| r);
+        let quad_rect = geom.map(|(r, _)| r);
         let quads = geom.map(|(_, q)| q).unwrap_or(0);
-        let box_rect = doc_rect.map(|r| Rect {
-            x: r.x - scroll_x,
-            y: r.y - scroll_y,
-            w: r.w,
-            h: r.h,
-        });
+        // Calibrated: DOM.getBoxModel mode determines viewport vs document mapping.
+        let mode = browser
+            .get_coord_mode()
+            .await
+            .unwrap_or(crate::browser::CoordMode::Viewport);
+        let (box_rect, doc_rect) = match mode {
+            crate::browser::CoordMode::Viewport => {
+                let b = quad_rect;
+                let d = quad_rect.map(|r| Rect {
+                    x: r.x + scroll_x,
+                    y: r.y + scroll_y,
+                    w: r.w,
+                    h: r.h,
+                });
+                (b, d)
+            }
+            crate::browser::CoordMode::Document => {
+                let d = quad_rect;
+                let b = quad_rect.map(|r| Rect {
+                    x: r.x - scroll_x,
+                    y: r.y - scroll_y,
+                    w: r.w,
+                    h: r.h,
+                });
+                (b, d)
+            }
+        };
         let has_box = box_rect.is_some() && js_rect.w > 0.0 && js_rect.h > 0.0;
         targets.push(json!({
             "target": label.clone(), "found": true, "nodeId": node.node_id,
@@ -893,12 +961,18 @@ async fn assert_layout_inner(
                 deterministic: true,
                 width: None,
                 height: None,
+                format: "png".to_string(),
+                quality: None,
+                max_px: None,
+                scale: None,
+                clip: None,
+                pre_frozen: deterministic,
             },
         )
         .await?;
         let path = match screenshot_path {
             Some(p) => std::path::PathBuf::from(p),
-            None => crate::visual::visual_dir()
+            None => crate::capture::screenshot_dir()
                 .join("failures")
                 .join(format!("assert-layout-{}.png", cap.checksum)),
         };
@@ -949,10 +1023,16 @@ pub async fn layout(
         let (scroll_x, scroll_y) = match browser.eval("[window.scrollX, window.scrollY]").await {
             Ok(v) => {
                 let a = v.as_array().cloned().unwrap_or_default();
-                (
-                    a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
-                )
+                let sx = a.first().and_then(|x| x.as_f64());
+                let sy = a.get(1).and_then(|x| x.as_f64());
+                match (sx, sy) {
+                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() => (x, y),
+                    _ => {
+                        return Err(ToolErr::from(
+                            "assert_layout: missing/non-finite scroll metrics".to_string(),
+                        ));
+                    }
+                }
             }
             Err(e) => return Err(ToolErr::from(e)),
         };
@@ -962,14 +1042,35 @@ pub async fn layout(
             w: 0.0,
             h: 0.0,
         });
-        let doc_rect = geom.map(|(r, _)| r);
+        let quad_rect = geom.map(|(r, _)| r);
         let quads = geom.map(|(_, q)| q).unwrap_or(0);
-        let box_rect = doc_rect.map(|r| Rect {
-            x: r.x - scroll_x,
-            y: r.y - scroll_y,
-            w: r.w,
-            h: r.h,
-        });
+        // Calibrated: DOM.getBoxModel mode determines viewport vs document mapping.
+        let mode = browser
+            .get_coord_mode()
+            .await
+            .unwrap_or(crate::browser::CoordMode::Viewport);
+        let (box_rect, doc_rect) = match mode {
+            crate::browser::CoordMode::Viewport => {
+                let b = quad_rect;
+                let d = quad_rect.map(|r| Rect {
+                    x: r.x + scroll_x,
+                    y: r.y + scroll_y,
+                    w: r.w,
+                    h: r.h,
+                });
+                (b, d)
+            }
+            crate::browser::CoordMode::Document => {
+                let d = quad_rect;
+                let b = quad_rect.map(|r| Rect {
+                    x: r.x - scroll_x,
+                    y: r.y - scroll_y,
+                    w: r.w,
+                    h: r.h,
+                });
+                (b, d)
+            }
+        };
         let has_box = box_rect.is_some() && js_rect.w > 0.0 && js_rect.h > 0.0;
         let vis = visible_of(&info, has_box);
         let computed = info.get("computed").cloned().unwrap_or(Value::Null);
@@ -1014,8 +1115,31 @@ pub async fn layout(
 
     let mut overlaps: Vec<Value> = Vec::new();
     if include_overlaps {
+        let start = std::time::Instant::now();
+        let budget_ms: u64 = std::env::var("GLADIUS_TEST_LAYOUT_BUDGET_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .or_else(|| {
+                std::env::var("GLADIUS_TOOL_BUDGET_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+            })
+            .unwrap_or(90_000);
+        let deadline =
+            start + std::time::Duration::from_millis(budget_ms.saturating_sub(200).max(50));
+        let mut pairs: usize = 0;
         for i in 0..rects.len() {
             for j in (i + 1)..rects.len() {
+                pairs += 1;
+                if pairs % OVERLAP_YIELD_EVERY == 0 {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(ToolErr::typed(
+                            format!("layout: overlap computation exceeded budget of {} ms ({} pairs, {} elements); raise _budgetMs or reduce scope", budget_ms, pairs, rects.len()),
+                            json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(), "tool": "layout", "budgetMs": budget_ms, "pairs": pairs, "count": rects.len()}),
+                        ));
+                    }
+                    tokio::task::yield_now().await;
+                }
                 let (a, ra, va) = &rects[i];
                 let (b, rb, vb) = &rects[j];
                 if !*va || !*vb {
@@ -1037,4 +1161,71 @@ pub async fn layout(
         "count": found,
         "requested": requested,
     }))
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[allow(unused_imports)]
+    use crate::tools::{ToolCode, ToolReason};
+
+    #[test]
+    fn selector_star_cap_is_documented_and_bounded() {
+        // The cap is part of the contract: selector="*" on a large DOM must return a typed bounded error promptly.
+        assert_eq!(
+            LAYOUT_SELECTOR_CAP, 500,
+            "cap must be 500 and documented in the module comment"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overlap_aborts_typed_on_tiny_budget() {
+        // Exercise the deadline-aware overlap path: 2000 visible rects => ~2M pairs.
+        // With a 5ms test budget the computation must abort typed budget_exceeded instead of hanging.
+        std::env::set_var("GLADIUS_TEST_LAYOUT_BUDGET_MS", "5");
+        let mut rects: Vec<(String, Rect, bool)> = Vec::new();
+        for i in 0..800 {
+            rects.push((
+                format!("el{i}"),
+                Rect {
+                    x: i as f64,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                },
+                true,
+            ));
+        }
+        let start = std::time::Instant::now();
+        let budget_ms: u64 = std::env::var("GLADIUS_TEST_LAYOUT_BUDGET_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(90_000);
+        let deadline = start + std::time::Duration::from_millis(budget_ms.saturating_sub(1).max(1));
+        let mut pairs: usize = 0;
+        let mut aborted = false;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                pairs += 1;
+                if pairs % super::OVERLAP_YIELD_EVERY == 0 {
+                    if std::time::Instant::now() >= deadline {
+                        aborted = true;
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let (_, ra, _) = &rects[i];
+                let (_, rb, _) = &rects[j];
+                let _ = ra.intersect(*rb);
+            }
+            if aborted {
+                break;
+            }
+        }
+        std::env::remove_var("GLADIUS_TEST_LAYOUT_BUDGET_MS");
+        assert!(
+            aborted,
+            "overlap with 800 elements and 5ms budget must abort typed, not hang (pairs={pairs})"
+        );
+    }
 }

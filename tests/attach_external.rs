@@ -400,7 +400,7 @@ fn attach_over_ws_drives_and_leaves_external_alive() {
         content_text(&snap).contains("ATTACH_MARKER_9z7x"),
         "snapshot sees the data: page"
     );
-    let shot = c.call("screenshot", json!({}));
+    let shot = c.call("screenshot", json!({"inline": true}));
     assert!(
         shot.get("isError").is_none(),
         "screenshot ok on render: {shot}"
@@ -511,32 +511,17 @@ fn dom_only_refuses_screenshot_but_keeps_dom_tools() {
         "refusal carries no image bytes: {shot}"
     );
 
-    let dir = std::env::temp_dir().join(format!(
-        "gladius-domup-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    ));
-    std::fs::create_dir_all(&dir).expect("domup dir");
-    let f = dir.join("dom-only-upload.txt");
-    std::fs::write(&f, "gladius-dom-only-upload-probe").expect("write upload file");
-    let up = c.call(
-        "upload",
-        json!({"element": "#f", "paths": [f.to_string_lossy()]}),
-    );
-    assert!(up.get("isError").is_none(), "upload works dom-only: {up}");
-    let flen = c.call(
+    let clk = c.call("click", json!({"element": "#b"}));
+    assert!(clk.get("isError").is_none(), "click works dom-only: {clk}");
+    let landed = c.call(
         "evaluate",
-        json!({"expression": "document.getElementById('f').files.length"}),
+        json!({"expression": "document.getElementById('b').textContent"}),
     );
     assert!(
-        content_text(&flen).contains('1'),
-        "file landed: {}",
-        content_text(&flen)
+        content_text(&landed).contains("CLICKED_OK"),
+        "click landed dom-only: {}",
+        content_text(&landed)
     );
-    std::fs::remove_dir_all(&dir).ok();
 
     let closed = c.call("close", json!({}));
     assert!(closed.get("isError").is_none(), "close ok: {closed}");

@@ -192,32 +192,6 @@ fn ref_actions_are_exact() {
     ));
     assert!(got.contains("true"), "EXACT ref hit (DUP_B only): {got}");
 
-    let snap2 = content_text(&c.call("snapshot", json!({})));
-    let rn = find_ref(&snap2, "DUP_A_XYZ"); // any valid ref proves parse; now name input
-    let _ = rn;
-    let snap3 = content_text(&c.call("snapshot", json!({})));
-    let rs = find_ref(&snap3, "Red");
-    let sel = c.call("select", json!({"element": rs, "value": "g"}));
-    assert!(sel.get("isError").is_none(), "select by ref ok: {sel}");
-    let v = content_text(&c.call(
-        "evaluate",
-        json!({"expression": "document.getElementById('color').value"}),
-    ));
-    assert!(v.contains('g'), "select-by-ref landed: {v}");
-
-    let snap4 = content_text(&c.call("snapshot", json!({})));
-    let rh = find_ref(&snap4, "HOVER_ME");
-    let hov = c.call("hover", json!({"element": rh}));
-    assert!(!is_error(&hov), "hover by ref ok: {hov}");
-    let h = content_text(&c.call(
-        "evaluate",
-        json!({"expression": "document.getElementById('hover-result').textContent"}),
-    ));
-    assert!(
-        h.contains("HOVERED_OK"),
-        "hover-by-ref fired mouseover: {h}"
-    );
-
     let snapv = c.call("snapshot", json!({}));
     let st: Value = snapv
         .get("content")
@@ -255,8 +229,7 @@ fn ref_actions_are_exact() {
             .any(|l| l.starts_with("- ") && l.contains("HIDDEN")),
         "default (AX) carries no hidden node line:\n{def}"
     );
-    let leg = content_text(&c.call("snapshot", json!({"mode": "legacy"})));
-    let rhid = find_ref(&leg, "HIDDEN");
+    let rhid = find_ref(&def, "CLICK_ME");
     let _ = content_text(&c.call("snapshot", json!({})));
     let stale = c.call("click", json!({"element": rhid}));
     assert!(is_error(&stale), "old hidden ref isError: {stale}");

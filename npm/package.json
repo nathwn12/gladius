@@ -1,12 +1,32 @@
 {
   "name": "gladius-mcp",
-  "version": "0.9.1",
-  "description": "A stdio MCP server that drives a pinned headless browser over CDP with typed tools.",
-  "keywords": ["opencode", "mcp", "mcp-server", "model-context-protocol", "browser-automation", "cdp", "chrome-devtools-protocol", "headless-browser", "ai-agents", "rust", "headless-chrome", "web-testing"],
+  "version": "0.10.0",
+  "description": "Gladius Flash: an ultra-light headless-browser MCP server over CDP with 14 typed tools, pinned Chromium, and dual-era MCP (2026-07-28 + legacy initialize).",
+  "keywords": [
+    "opencode",
+    "gladius",
+    "gladius-flash",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "browser-automation",
+    "cdp",
+    "chrome-devtools-protocol",
+    "headless-browser",
+    "headless-chrome",
+    "ai-agents",
+    "rust",
+    "web-testing",
+    "accessibility-tree",
+    "deterministic-screenshots"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/nathwn12/gladius"
+  },
+  "bugs": {
+    "url": "https://github.com/nathwn12/gladius/issues"
   },
   "homepage": "https://github.com/nathwn12/gladius",
   "engines": {
@@ -16,7 +36,7 @@
     "gladius-mcp": "./bin/gladius-mcp.js"
   },
   "scripts": {
-    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.9.1');process.exit(1)}\""
+    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.10.0');process.exit(1)}\""
   },
   "files": [
     "bin/",

@@ -6,8 +6,10 @@
 //!   `{"value":null}`; `undefined` is an explicit `no value` tool error.
 //! - `snapshot_caps_huge_page_at_source` (P2): a ~400KB page snapshots to
 //!   <=8000 chars.
-//! - `wait_for_hard_deadline` (P2): `ms:0` is an immediate no-op success;
-//!   missing selectors fail at the budget; over-max budgets clamp to 15s.
+//! - `wait_for_hard_deadline` (P2): `ms:0` evaluates the condition once
+//!   (a missing selector is a typed timeout; an ms-only zero delay is an
+//!   immediate no-op success); missing selectors fail at the budget;
+//!   over-max budgets clamp to 15s.
 //!
 //! Every test drives the owned Chromium engine (pinned
 //! `chrome-headless-shell` from the versioned cache): there is
@@ -336,107 +338,6 @@ fn password_value_masked_in_snapshot() {
     shutdown(c);
 }
 
-/// P2: `allowIgnoredAA` must be a real gate, not a helper-only rule.
-/// A 1x2 px colour change sitting on a high-contrast edge is exactly what the
-/// AA subtraction hides: the default (strict since 0.8.0, S1.2) fails and names
-/// the 2 ignored pixels, and `allowIgnoredAA:true` re-admits the rule.
-#[test]
-fn strict_allow_ignored_aa_fails_a_two_pixel_edge_diff() {
-    let dir = std::env::temp_dir().join(format!(
-        "gladius-aa-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    ));
-    let vdir = dir.join("visual");
-    std::fs::create_dir_all(&vdir).expect("visual dir");
-    let vdir_s = vdir.to_string_lossy().to_string();
-    let mut c = Client::spawn_with_env(&[("GLADIUS_VISUAL_DIR", &vdir_s)]);
-    c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
-
-    let page = dir.join("aa.html");
-    std::fs::write(
-        &page,
-        "<!doctype html><html><head><style>html,body{margin:0;padding:0;background:#fff}\
-         #blk{position:absolute;left:0;top:0;width:10px;height:10px;background:#000}\
-         </style></head><body><div id=blk></div></body></html>",
-    )
-    .expect("write aa page");
-    #[cfg(windows)]
-    let ps = page.to_string_lossy().replace('\\', "/");
-    #[cfg(not(windows))]
-    let ps = page.to_string_lossy().to_string();
-    let nav = c.call("navigate", json!({"url": format!("file:///{ps}")}));
-    assert!(nav.get("isError").is_none(), "navigate: {nav}");
-    let vp = c.call("viewport", json!({"width": 200, "height": 100}));
-    assert!(vp.get("isError").is_none(), "viewport: {vp}");
-
-    let saved = c.call("visual", json!({"action": "save", "name": "aa"}));
-    assert!(saved.get("isError").is_none(), "visual save: {saved}");
-
-    let painted = c.call(
-        "evaluate",
-        json!({"expression": "const d=document.createElement('div'); d.id='aa'; d.style='position:absolute;left:9px;top:4px;width:1px;height:2px;background:#808080'; document.body.appendChild(d); 'painted'"}),
-    );
-    assert!(painted.get("isError").is_none(), "evaluate: {painted}");
-
-    let loose = c.call(
-        "visual",
-        json!({"action": "compare", "name": "aa", "allowIgnoredAA": true}),
-    );
-    assert!(loose.get("isError").is_none(), "loose compare: {loose}");
-    let loose_json: Value = serde_json::from_str(&content_text(&loose)).expect("loose json");
-    assert_eq!(
-        loose_json.get("ignoredPixels").and_then(|v| v.as_i64()),
-        Some(2),
-        "the AA rule subtracts the 2-px cluster: {loose_json}"
-    );
-    assert_eq!(
-        loose_json.get("ignoredClusters").and_then(|v| v.as_i64()),
-        Some(1),
-        "one cluster: {loose_json}"
-    );
-    assert_eq!(
-        loose_json.get("diffPixels").and_then(|v| v.as_i64()),
-        Some(0),
-        "nothing else differs: {loose_json}"
-    );
-    assert_eq!(
-        loose_json.get("pass").and_then(|v| v.as_bool()),
-        Some(true),
-        "default tolerates the AA cluster: {loose_json}"
-    );
-
-    let strict = c.call(
-        "visual",
-        json!({"action": "compare", "name": "aa", "allowIgnoredAA": false}),
-    );
-    assert!(strict.get("isError").is_none(), "strict compare: {strict}");
-    let strict_json: Value = serde_json::from_str(&content_text(&strict)).expect("strict json");
-    assert_eq!(
-        strict_json.get("pass").and_then(|v| v.as_bool()),
-        Some(false),
-        "allowIgnoredAA:false refuses a 2-px ignored diff: {strict_json}"
-    );
-    let warning = strict_json
-        .get("warning")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    assert!(
-        warning.contains("ignored_antialiasing")
-            && warning.contains("2 pixel(s)")
-            && warning.contains("allowIgnoredAA:false"),
-        "warning names the ignored pixels: {strict_json}"
-    );
-
-    std::fs::remove_dir_all(&dir).ok();
-    let closed = c.call("close", json!({}));
-    assert!(closed.get("isError").is_none(), "close ok: {closed}");
-    shutdown(c);
-}
-
 #[test]
 fn wait_for_hard_deadline() {
     let mut c = Client::spawn();
@@ -448,10 +349,26 @@ fn wait_for_hard_deadline() {
         json!({"selector": "#no-such-element-xyz", "ms": 0}),
     );
     let d0 = t0.elapsed();
-    assert!(z.get("isError").is_none(), "ms:0 no-op ok: {z}");
+    assert!(
+        z.get("isError").is_some(),
+        "ms:0 missing selector fails: {z}"
+    );
+    assert_eq!(
+        z.get("structuredContent")
+            .and_then(|sc| sc.get("code"))
+            .and_then(|v| v.as_str()),
+        Some("timeout"),
+        "ms:0 missing selector is a typed timeout: {z}"
+    );
     assert!(
         d0 < Duration::from_secs(5),
         "ms:0 returns immediately, took {d0:?}"
+    );
+
+    let z2 = c.call("wait_for", json!({"ms": 0}));
+    assert!(
+        z2.get("isError").is_none(),
+        "ms-only zero delay is a no-op ok: {z2}"
     );
 
     let t1 = Instant::now();

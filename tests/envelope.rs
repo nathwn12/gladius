@@ -140,7 +140,7 @@ fn schemas_map(c: &mut Client) -> std::collections::HashMap<String, Value> {
             }
         }
     }
-    assert_eq!(m.len(), 25, "25 outputSchemas listed");
+    assert_eq!(m.len(), 14, "14 outputSchemas listed");
     m
 }
 
@@ -439,20 +439,6 @@ fn error_codes_not_actionable() {
         "type-readonly code"
     );
 
-    let hov = c.call("hover", json!({"element": "#hidden-box"}));
-    assert!(is_error(&hov), "hover hidden isError: {hov}");
-    assert_eq!(
-        content_text(&hov),
-        "hover: element not visible or not hoverable: #hidden-box",
-        "hover-hidden prose byte-identical"
-    );
-    assert_eq!(
-        structured(&hov),
-        json!({"code": "not_actionable", "reason": "hidden",
-               "tool": "hover", "element": "#hidden-box"}),
-        "hover-hidden code"
-    );
-
     let snap = content_text(&c.call("snapshot", json!({})));
     assert!(
         !snap
@@ -460,13 +446,7 @@ fn error_codes_not_actionable() {
             .any(|l| l.starts_with("- ") && l.contains("HIDDEN")),
         "default carries no hidden node line:\n{snap}"
     );
-    let leg = content_text(&c.call("snapshot", json!({"mode": "legacy"})));
-    assert!(
-        leg.lines()
-            .any(|l| l.starts_with("- ") && l.contains("HIDDEN")),
-        "legacy still stamps the hidden node:\n{leg}"
-    );
-    let rhid = find_ref(&leg, "\"HIDDEN\"");
+    let rhid = find_ref(&snap, "CLICK_ME");
     let _ = c.call("snapshot", json!({}));
     let hidr = c.call("click", json!({"element": rhid}));
     assert!(is_error(&hidr), "click old-hidden-ref isError: {hidr}");
@@ -481,56 +461,6 @@ fn error_codes_not_actionable() {
                "tool": "click", "ref": rhid}),
         "click-old-hidden-ref code"
     );
-    let snap2 = content_text(&c.call("snapshot", json!({})));
-    let rbtn = find_ref(&snap2, "CLICK_ME");
-    let nsel = c.call("select", json!({"element": rbtn, "value": "r"}));
-    assert!(is_error(&nsel), "select non-select isError: {nsel}");
-    assert_eq!(
-        content_text(&nsel),
-        format!("select: {rbtn} is not a <select>"),
-        "select-not-select prose byte-identical"
-    );
-    assert_eq!(
-        structured(&nsel),
-        json!({"code": "invalid_target", "reason": "not_select",
-               "tool": "select", "ref": rbtn}),
-        "select-not-select code"
-    );
-
-    let noopt = c.call(
-        "select",
-        json!({"element": "#color", "value": "no-such-opt-xyz"}),
-    );
-    assert!(is_error(&noopt), "select no-option isError: {noopt}");
-    assert_eq!(
-        content_text(&noopt),
-        "select: option not found: no-such-opt-xyz",
-        "select-noopt prose byte-identical"
-    );
-    assert_eq!(
-        structured(&noopt),
-        json!({"code": "option_not_found", "reason": "no_match",
-               "tool": "select", "want": "no-such-opt-xyz"}),
-        "select-noopt code"
-    );
-
-    let nf = c.call(
-        "upload",
-        json!({"element": "#file", "paths": ["C:/no-such-gladius-file-xyz.txt"]}),
-    );
-    assert!(is_error(&nf), "upload no-file isError: {nf}");
-    assert_eq!(
-        content_text(&nf),
-        "upload: file not found: C:/no-such-gladius-file-xyz.txt",
-        "upload-nofile prose byte-identical"
-    );
-    assert_eq!(
-        structured(&nf),
-        json!({"code": "file_not_found", "reason": "missing_path",
-               "tool": "upload", "path": "C:/no-such-gladius-file-xyz.txt"}),
-        "upload-nofile code"
-    );
-
     finish(c);
 }
 
@@ -691,13 +621,11 @@ fn capabilities_manifest() {
     );
     assert_eq!(
         init.get("capabilities"),
-        Some(
-            &json!({"tools": {"listChanged": false}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}})
-        ),
+        Some(&json!({"tools": {"listChanged": false}})),
         "exact tools-only capabilities: {init}"
     );
     let info = init.get("serverInfo").expect("serverInfo present");
-    assert_eq!(info.get("count"), Some(&json!(25)), "tool count: {init}");
+    assert_eq!(info.get("count"), Some(&json!(14)), "tool count: {init}");
     assert_eq!(info.get("gated"), Some(&json!({})), "nothing gated: {init}");
     let listed = c.result("tools/list", json!({}));
     let n = listed
@@ -705,7 +633,7 @@ fn capabilities_manifest() {
         .and_then(|t| t.as_array())
         .expect("tools array")
         .len();
-    assert_eq!(n, 25, "listed tools match the serverInfo count");
+    assert_eq!(n, 14, "listed tools match the serverInfo count");
     assert_eq!(
         info.get("count"),
         Some(&json!(n)),
@@ -732,21 +660,18 @@ fn capabilities_manifest() {
     let init2 = d.result("initialize", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
         init2.get("capabilities"),
-        Some(
-            &json!({"tools": {"listChanged": false}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}})
-        ),
+        Some(&json!({"tools": {"listChanged": false}})),
         "exact tools-only capabilities: {init2}"
     );
     let info2 = init2.get("serverInfo").expect("serverInfo present");
     assert_eq!(
         info2.get("count"),
-        Some(&json!(25)),
+        Some(&json!(14)),
         "dom-only count: {init2}"
     );
     assert_eq!(
         info2.get("gated"),
-        Some(&json!({"screenshot": "requires caps: render",
-                     "visual": "save/compare require caps: render"})),
+        Some(&json!({"screenshot": "requires caps: render"})),
         "render-only tools gated: {init2}"
     );
     assert_eq!(
@@ -792,40 +717,6 @@ fn error_sites_caller_payload() {
         "readonly-named miss code"
     );
 
-    let opt = c.call(
-        "select",
-        json!({"element": "#color", "value": "is disabled"}),
-    );
-    assert!(is_error(&opt), "disabled-named option isError: {opt}");
-    assert_eq!(
-        content_text(&opt),
-        "select: option not found: is disabled",
-        "disabled-named option prose byte-identical"
-    );
-    assert_eq!(
-        structured(&opt),
-        json!({"code": "option_not_found", "reason": "no_match",
-               "tool": "select", "want": "is disabled"}),
-        "disabled-named option code"
-    );
-
-    let f = c.call(
-        "upload",
-        json!({"element": "#file", "paths": ["C:/not-existing/readonly.txt"]}),
-    );
-    assert!(is_error(&f), "readonly-named file isError: {f}");
-    assert_eq!(
-        content_text(&f),
-        "upload: file not found: C:/not-existing/readonly.txt",
-        "readonly-named file prose byte-identical"
-    );
-    assert_eq!(
-        structured(&f),
-        json!({"code": "file_not_found", "reason": "missing_path",
-               "tool": "upload", "path": "C:/not-existing/readonly.txt"}),
-        "readonly-named file code"
-    );
-
     finish(c);
 }
 
@@ -851,41 +742,6 @@ fn error_context_exact_args() {
         "no invented ref: {miss}"
     );
 
-    let f = c.call(
-        "upload",
-        json!({"element": "#file", "paths": ["C:/not-existing/@e42.txt"]}),
-    );
-    assert!(is_error(&f), "at-ref file isError: {f}");
-    assert_eq!(
-        content_text(&f),
-        "upload: file not found: C:/not-existing/@e42.txt",
-        "at-ref file prose byte-identical"
-    );
-    assert_eq!(
-        structured(&f),
-        json!({"code": "file_not_found", "reason": "missing_path",
-               "tool": "upload", "path": "C:/not-existing/@e42.txt"}),
-        "at-ref file code"
-    );
-    assert!(structured(&f).get("ref").is_none(), "no invented ref: {f}");
-
-    let opt = c.call(
-        "select",
-        json!({"element": "#color", "value": "alpha: beta"}),
-    );
-    assert!(is_error(&opt), "colon option isError: {opt}");
-    assert_eq!(
-        content_text(&opt),
-        "select: option not found: alpha: beta",
-        "colon option prose byte-identical"
-    );
-    assert_eq!(
-        structured(&opt),
-        json!({"code": "option_not_found", "reason": "no_match",
-               "tool": "select", "want": "alpha: beta"}),
-        "colon option code"
-    );
-
     finish(c);
 }
 
@@ -898,7 +754,6 @@ fn error_typed_arg_failures() {
         ("navigate", json!({})),
         ("evaluate", json!({})),
         ("fetch_text", json!({})),
-        ("key", json!({})),
     ] {
         let r = c.call(tool, args);
         assert!(is_error(&r), "{tool} missing-arg isError: {r}");
@@ -922,82 +777,22 @@ fn error_typed_arg_failures() {
         "console unknown-action code"
     );
 
-    let bad = c.call("tabs", json!({"action": "select", "index": -1}));
-    assert!(is_error(&bad), "tabs bad-index isError: {bad}");
-    assert_eq!(
-        content_text(&bad),
-        "tabs: bad index -1",
-        "tabs bad-index prose byte-identical"
+    let ut = c.request(
+        "tools/call",
+        json!({"name": "no-such-tool-xyz", "arguments": {}}),
     );
+    let uerr = ut.get("error").expect("unknown tool is a protocol error");
     assert_eq!(
-        structured(&bad),
-        json!({"code": "invalid_args", "reason": "bad_index", "tool": "tabs"}),
-        "tabs bad-index code"
+        uerr.get("code"),
+        Some(&json!(-32602)),
+        "unknown-tool code: {ut}"
     );
-
-    let unk = c.call("tabs", json!({"action": "bogus"}));
-    assert!(is_error(&unk), "tabs unknown-action isError: {unk}");
-    assert_eq!(
-        content_text(&unk),
-        "tabs: unknown action 'bogus'",
-        "tabs unknown-action prose byte-identical"
-    );
-    assert_eq!(
-        structured(&unk),
-        json!({"code": "invalid_args", "reason": "unknown_action", "tool": "tabs"}),
-        "tabs unknown-action code"
-    );
-
-    let need = c.call("select", json!({"element": "#color"}));
-    assert!(is_error(&need), "select need-option isError: {need}");
-    assert_eq!(
-        content_text(&need),
-        "select: need 'value' or 'text'",
-        "select need-option prose byte-identical"
-    );
-    assert_eq!(
-        structured(&need),
-        json!({"code": "invalid_args", "reason": "need_option", "tool": "select"}),
-        "select need-option code"
-    );
-
-    let empty = c.call("upload", json!({"element": "#file", "paths": []}));
-    assert!(is_error(&empty), "upload empty-paths isError: {empty}");
-    assert_eq!(
-        content_text(&empty),
-        "upload: 'paths' is empty",
-        "upload empty-paths prose byte-identical"
-    );
-    assert_eq!(
-        structured(&empty),
-        json!({"code": "invalid_args", "reason": "missing_arg", "tool": "upload"}),
-        "upload empty-paths code"
-    );
-
-    let ut = c.call("no-such-tool-xyz", json!({}));
-    assert!(is_error(&ut), "unknown tool isError: {ut}");
-    assert_eq!(
-        content_text(&ut),
-        "unknown tool: no-such-tool-xyz",
-        "unknown-tool prose byte-identical"
-    );
-    assert_eq!(
-        structured(&ut),
-        json!({"code": "invalid_args", "reason": "unknown_tool", "name": "no-such-tool-xyz"}),
-        "unknown-tool code"
-    );
-
-    let far = c.call("tabs", json!({"action": "select", "index": 99}));
-    assert!(is_error(&far), "tabs far-index isError: {far}");
-    assert_eq!(
-        content_text(&far),
-        "tabs: no tab at index 99",
-        "tabs far-index prose byte-identical"
-    );
-    assert_eq!(
-        structured(&far),
-        json!({"code": "invalid_target", "reason": "not_found", "tool": "tabs"}),
-        "tabs far-index code"
+    assert!(
+        uerr.get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .contains("Unknown tool"),
+        "unknown-tool message: {ut}"
     );
 
     shutdown(c);
@@ -1009,9 +804,7 @@ fn capabilities_invalid_caps() {
     let init = c.result("initialize", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(
         init.get("capabilities"),
-        Some(
-            &json!({"tools": {"listChanged": false}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}})
-        ),
+        Some(&json!({"tools": {"listChanged": false}})),
         "exact tools-only capabilities: {init}"
     );
     assert_eq!(
@@ -1020,11 +813,10 @@ fn capabilities_invalid_caps() {
         "invalid caps reported: {init}"
     );
     let info = init.get("serverInfo").expect("serverInfo present");
-    assert_eq!(info.get("count"), Some(&json!(25)), "tool count: {init}");
+    assert_eq!(info.get("count"), Some(&json!(14)), "tool count: {init}");
     assert_eq!(
         info.get("gated"),
-        Some(&json!({"screenshot": "requires caps: render",
-                     "visual": "save/compare require caps: render"})),
+        Some(&json!({"screenshot": "requires caps: render"})),
         "invalid caps gate the render-only tools: {init}"
     );
     let shot = c.call("screenshot", json!({}));
@@ -1040,57 +832,6 @@ fn capabilities_invalid_caps() {
         "invalid-caps refusal keeps the code-only fallback"
     );
     shutdown(c);
-}
-
-#[test]
-fn upload_ref_disabled_reports_ref() {
-    let mut c = launch_on_fixture();
-    let existing = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
-    let snap = content_text(&c.call("snapshot", json!({})));
-    let rdis = find_ref(&snap, "DISABLED_BTN");
-
-    let by_ref = c.call("upload", json!({"element": rdis, "paths": [existing]}));
-    assert!(
-        is_error(&by_ref),
-        "upload disabled-by-ref isError: {by_ref}"
-    );
-    assert_eq!(
-        content_text(&by_ref),
-        format!("upload: element is disabled: {rdis}"),
-        "upload-disabled-ref prose byte-identical"
-    );
-    assert_eq!(
-        structured(&by_ref),
-        json!({"code": "not_actionable", "reason": "disabled",
-               "tool": "upload", "ref": rdis}),
-        "upload-disabled-ref code"
-    );
-    assert!(
-        structured(&by_ref).get("element").is_none(),
-        "upload-disabled-ref carries no selector field: {by_ref}"
-    );
-
-    let by_sel = c.call(
-        "upload",
-        json!({"element": "#disabled-btn", "paths": [existing]}),
-    );
-    assert!(
-        is_error(&by_sel),
-        "upload disabled-by-selector isError: {by_sel}"
-    );
-    assert_eq!(
-        content_text(&by_sel),
-        "upload: element is disabled: #disabled-btn",
-        "upload-disabled-selector prose byte-identical"
-    );
-    assert_eq!(
-        structured(&by_sel),
-        json!({"code": "not_actionable", "reason": "disabled",
-               "tool": "upload", "element": "#disabled-btn"}),
-        "upload-disabled-selector code"
-    );
-
-    finish(c);
 }
 
 /// One-shot localhost HTTP server for browser-free fetch_text (std only).
@@ -1213,7 +954,7 @@ fn success_snapshot_structured_equals_block2() {
 fn success_screenshot_image_text_structured() {
     let mut c = launch_on_fixture();
     let schemas = schemas_map(&mut c);
-    let shot = c.call("screenshot", json!({}));
+    let shot = c.call("screenshot", json!({"inline": true}));
     assert!(!is_error(&shot), "screenshot ok: {shot}");
     let blocks = shot
         .get("content")
@@ -1255,15 +996,11 @@ fn success_shapes_validate_errors_clean() {
     let schemas = schemas_map(&mut c);
     for (name, args) in [
         ("navigate", json!({"url": fixture_url()})),
-        ("history", json!({"action": "reload"})),
-        ("tabs", json!({"action": "list"})),
         ("targets", json!({"action": "list"})),
-        ("dialog", json!({"action": "get"})),
         ("network", json!({"action": "get"})),
         ("console", json!({"action": "get"})),
         ("evaluate", json!({"expression": "1+1"})),
         ("wait_for", json!({"ms": 0})),
-        ("viewport", json!({"width": 800, "height": 600})),
     ] {
         let r = c.call(name, args);
         assert!(!is_error(&r), "{name} ok: {r}");
@@ -1277,18 +1014,15 @@ fn success_shapes_validate_errors_clean() {
         );
         assert_required(name, &structured(&r), &schemas[name]);
     }
-    let existing = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
-    c.call("evaluate", json!({"expression": "document.body.insertAdjacentHTML('beforeend', '<input type=file id=upfile>'); 'added'"}));
-    let up = c.call("upload", json!({"element": "#upfile", "paths": [existing]}));
-    assert!(!is_error(&up), "upload ok: {up}");
-    let ut = content_text(&up);
-    let uparsed: Value = serde_json::from_str(&ut).expect("upload text parses");
-    assert_eq!(structured(&up), uparsed, "upload structured equals text");
-    assert_eq!(uparsed.get("ok"), Some(&json!(true)), "upload ok");
-    assert_required("upload", &structured(&up), &schemas["upload"]);
-    let bad = c.call("no-such-tool-xyz", json!({}));
-    assert!(is_error(&bad), "unknown tool isError");
-    assert_no_success_keys(&bad);
+    let bad = c.request(
+        "tools/call",
+        json!({"name": "no-such-tool-xyz", "arguments": {}}),
+    );
+    assert_eq!(
+        bad.pointer("/error/code"),
+        Some(&json!(-32602)),
+        "unknown tool is a protocol error: {bad}"
+    );
     finish(c);
 }
 
@@ -1327,117 +1061,6 @@ fn success_interaction_tools_structured() {
     );
     assert!(is_error(&typ_miss), "type miss isError: {typ_miss}");
     assert_no_success_keys(&typ_miss);
-
-    let hov = c.call("hover", json!({"element": "#toggle"}));
-    assert!(!is_error(&hov), "hover ok: {hov}");
-    assert_eq!(
-        structured(&hov),
-        serde_json::from_str::<Value>(&content_text(&hov)).expect("hover text parses"),
-        "hover structured equals text"
-    );
-    assert_required("hover", &structured(&hov), &schemas["hover"]);
-    let hov_hid = c.call("hover", json!({"element": "#hidden-box"}));
-    assert!(is_error(&hov_hid), "hover hidden isError: {hov_hid}");
-    assert_eq!(
-        structured(&hov_hid).get("code"),
-        Some(&json!("not_actionable")),
-        "hover hidden code: {hov_hid}"
-    );
-    assert_no_success_keys(&hov_hid);
-
-    let sel = c.call("select", json!({"element": "#color", "value": "g"}));
-    assert!(!is_error(&sel), "select ok: {sel}");
-    assert_eq!(
-        structured(&sel),
-        serde_json::from_str::<Value>(&content_text(&sel)).expect("select text parses"),
-        "select structured equals text"
-    );
-    assert_required("select", &structured(&sel), &schemas["select"]);
-    let sel_bad = c.call(
-        "select",
-        json!({"element": "#color", "value": "no-such-opt-xyz"}),
-    );
-    assert!(is_error(&sel_bad), "select bad-option isError: {sel_bad}");
-    assert_eq!(
-        structured(&sel_bad).get("code"),
-        Some(&json!("option_not_found")),
-        "select bad-option code: {sel_bad}"
-    );
-    assert_no_success_keys(&sel_bad);
-
-    let key = c.call("key", json!({"key": "Escape"}));
-    assert!(!is_error(&key), "key ok: {key}");
-    assert_eq!(
-        structured(&key),
-        serde_json::from_str::<Value>(&content_text(&key)).expect("key text parses"),
-        "key structured equals text"
-    );
-    assert_required("key", &structured(&key), &schemas["key"]);
-    let key_bad = c.call("key", json!({"key": "not-a-real-key-xyz"}));
-    assert!(is_error(&key_bad), "key unknown isError: {key_bad}");
-    assert_eq!(
-        structured(&key_bad).get("code"),
-        Some(&json!("invalid_args")),
-        "key unknown code: {key_bad}"
-    );
-    assert_no_success_keys(&key_bad);
-
-    let cdp = c.call("cdp", json!({"method": "Browser.getVersion"}));
-    assert!(!is_error(&cdp), "cdp ok: {cdp}");
-    assert_eq!(
-        structured(&cdp),
-        serde_json::from_str::<Value>(&content_text(&cdp)).expect("cdp text parses"),
-        "cdp structured equals text"
-    );
-    assert_required("cdp", &structured(&cdp), &schemas["cdp"]);
-    let cdp_bad = c.call("cdp", json!({"method": "NoSuchDomain.noSuchMethod"}));
-    assert!(is_error(&cdp_bad), "cdp bad-method isError: {cdp_bad}");
-    assert_no_success_keys(&cdp_bad);
-
-    finish(c);
-}
-
-#[test]
-fn upload_ref_notfile_reports_ref() {
-    let mut c = launch_on_fixture();
-    let existing = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
-    let snap = content_text(&c.call("snapshot", json!({})));
-    let rbtn = find_ref(&snap, "CLICK_ME");
-
-    let by_ref = c.call("upload", json!({"element": rbtn, "paths": [existing]}));
-    assert!(is_error(&by_ref), "upload notfile-by-ref isError: {by_ref}");
-    assert_eq!(
-        content_text(&by_ref),
-        format!("upload: element is not a file input: {rbtn}"),
-        "upload-notfile-ref prose byte-identical"
-    );
-    assert_eq!(
-        structured(&by_ref),
-        json!({"code": "invalid_target", "reason": "not_file",
-               "tool": "upload", "ref": rbtn}),
-        "upload-notfile-ref code"
-    );
-    assert!(
-        structured(&by_ref).get("element").is_none(),
-        "upload-notfile-ref carries no selector field: {by_ref}"
-    );
-
-    let by_sel = c.call("upload", json!({"element": "#toggle", "paths": [existing]}));
-    assert!(
-        is_error(&by_sel),
-        "upload notfile-by-selector isError: {by_sel}"
-    );
-    assert_eq!(
-        content_text(&by_sel),
-        "upload: element is not a file input: #toggle",
-        "upload-notfile-selector prose byte-identical"
-    );
-    assert_eq!(
-        structured(&by_sel),
-        json!({"code": "invalid_target", "reason": "not_file",
-               "tool": "upload", "element": "#toggle"}),
-        "upload-notfile-selector code"
-    );
 
     finish(c);
 }
@@ -1478,20 +1101,6 @@ fn success_keys_are_all_declared() {
             json!({"selector": "#no-such-element", "screenshotOnFail": true,
                    "screenshotPath": fail_path}),
         ),
-        ("visual", json!({"action": "save", "name": "declared-keys"})),
-        (
-            "visual",
-            json!({"action": "compare", "name": "declared-keys"}),
-        ),
-        (
-            "visual",
-            json!({"action": "compare", "name": "declared-keys", "update": true}),
-        ),
-        ("visual", json!({"action": "list"})),
-        (
-            "visual",
-            json!({"action": "delete", "name": "declared-keys"}),
-        ),
     ];
 
     for (tool, args) in cases {
@@ -1528,134 +1137,6 @@ fn success_keys_are_all_declared() {
             assert!(ok, "{tool} {args} key '{key}' type {want}: {val}");
         }
     }
-    finish(c);
-}
-
-/// Non-blocking coverage gap: `visual compare` shape-variants that were never
-/// exercised - a CHANGED image (diff pixels, bbox, diff PNG) and a
-/// SIZE-MISMATCH result (null bbox/diffPath, ratio 1.0). Both must also match
-/// the declared schema, which is what `additionalProperties:false` promises.
-#[test]
-fn visual_compare_changed_and_size_mismatch_shapes() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let vdir = dir.path().join("visual").to_string_lossy().to_string();
-    let mut c = Client::spawn_extra(&[("GLADIUS_VISUAL_DIR", vdir.as_str())]);
-    let schemas = schemas_map(&mut c);
-    let nav = c.call("navigate", json!({"url": fixture_url()}));
-    assert!(!is_error(&nav), "navigate: {nav}");
-
-    let save = c.call("visual", json!({"action": "save", "name": "shape"}));
-    assert!(!is_error(&save), "baseline saved: {save}");
-
-    let repaint = c.call(
-        "evaluate",
-        json!({"expression": "document.body.style.background = '#102030'; 'repainted'"}),
-    );
-    assert!(!is_error(&repaint), "repaint: {repaint}");
-    let changed = c.call("visual", json!({"action": "compare", "name": "shape"}));
-    assert!(!is_error(&changed), "compare answered: {changed}");
-    let sc = structured(&changed);
-    assert_eq!(
-        sc.get("pass"),
-        Some(&json!(false)),
-        "a changed image fails the compare: {sc}"
-    );
-    assert_eq!(
-        sc.get("sizeMismatch"),
-        Some(&json!(false)),
-        "same size, different pixels: {sc}"
-    );
-    assert!(
-        sc.get("diffPixels").and_then(|d| d.as_i64()).unwrap_or(0) > 0,
-        "changed pixels counted: {sc}"
-    );
-    assert!(
-        sc.get("maxChannelDelta")
-            .and_then(|d| d.as_i64())
-            .unwrap_or(0)
-            > 0,
-        "channel delta reported: {sc}"
-    );
-    let bbox = sc.get("bbox").cloned().unwrap_or(Value::Null);
-    assert!(
-        bbox.get("w").and_then(|w| w.as_i64()).unwrap_or(0) > 0
-            && bbox.get("h").and_then(|h| h.as_i64()).unwrap_or(0) > 0,
-        "bbox is a real object when pixels differ: {sc}"
-    );
-    let diff_path = sc
-        .get("diffPath")
-        .and_then(|p| p.as_str())
-        .unwrap_or("")
-        .to_string();
-    assert!(
-        !diff_path.is_empty() && std::path::Path::new(&diff_path).is_file(),
-        "a diff PNG was written and named: {sc}"
-    );
-    assert!(
-        sc.get("ratio")
-            .and_then(|r| r.as_f64())
-            .map(|r| r > 0.0 && r <= 1.0)
-            .unwrap_or(false),
-        "ratio in (0,1]: {sc}"
-    );
-
-    let small = c.call(
-        "viewport",
-        json!({"width": 640, "height": 480, "deviceScaleFactor": 1}),
-    );
-    assert!(!is_error(&small), "viewport 640x480: {small}");
-    let save2 = c.call("visual", json!({"action": "save", "name": "sized"}));
-    assert!(!is_error(&save2), "baseline at 640x480: {save2}");
-    let big = c.call(
-        "viewport",
-        json!({"width": 900, "height": 700, "deviceScaleFactor": 1}),
-    );
-    assert!(!is_error(&big), "viewport 900x700: {big}");
-    let mismatch = c.call("visual", json!({"action": "compare", "name": "sized"}));
-    assert!(!is_error(&mismatch), "compare answered: {mismatch}");
-    let ms = structured(&mismatch);
-    assert_eq!(
-        ms.get("sizeMismatch"),
-        Some(&json!(true)),
-        "different PNG sizes are reported as a mismatch: {ms}"
-    );
-    assert_eq!(ms.get("pass"), Some(&json!(false)), "mismatch fails: {ms}");
-    assert_eq!(
-        ms.get("bbox"),
-        Some(&Value::Null),
-        "no bbox without comparable pixels: {ms}"
-    );
-    assert_eq!(
-        ms.get("diffPath"),
-        Some(&Value::Null),
-        "no diff image without comparable pixels: {ms}"
-    );
-    assert_eq!(
-        ms.get("ratio"),
-        Some(&json!(1.0)),
-        "a size mismatch is a full-image difference: {ms}"
-    );
-    assert_eq!(
-        ms.get("diffPixels"),
-        ms.get("totalPixels"),
-        "every pixel of the compared image counts: {ms}"
-    );
-
-    for r in [&changed, &mismatch] {
-        let sc = structured(r);
-        let declared = schemas["visual"]
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("visual schema properties");
-        for key in sc.as_object().expect("object").keys() {
-            assert!(
-                declared.contains_key(key),
-                "undeclared key '{key}' in visual compare reply: {sc}"
-            );
-        }
-    }
-
-    let _ = c.call("viewport", json!({"reset": true}));
     finish(c);
 }
 

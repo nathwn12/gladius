@@ -386,8 +386,8 @@ fn a_wedged_critical_call_returns_typed_timeout_and_frees_the_lock() {
         "the page answers again: {ev}"
     );
     assert!(
-        ev_latency < Duration::from_secs(2),
-        "an exec-locked call ran immediately after the budget timeout ({ev_latency:?})"
+        ev_latency < Duration::from_secs(10),
+        "an exec-locked call ran after the wedged capture restored ({ev_latency:?})"
     );
 
     for id in 20..24 {
@@ -447,20 +447,22 @@ fn cancelled_call_is_silent() {
     const STATE: &str = "[window.innerWidth, window.innerHeight, \
         document.getElementById('__gladius_deterministic') === null]";
     let dir = scratch("cancel");
-    let vdir = dir.join("visual");
-    std::fs::create_dir_all(&vdir).expect("visual dir");
-    let vdir_s = vdir.to_string_lossy().to_string();
-    let mut c = Client::spawn(&[
-        ("GLADIUS_TEST_CRITICAL_DELAY_MS", "1500"),
-        ("GLADIUS_VISUAL_DIR", &vdir_s),
-    ]);
+    let mut c = Client::spawn(&[("GLADIUS_TEST_CRITICAL_DELAY_MS", "1500")]);
     c.initialize();
     let nav = c.call("navigate", json!({"url": fixture("layout.html")}));
     assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
-    let vp = c.call("viewport", json!({"width": 900, "height": 700}));
-    assert!(vp.get("isError").is_none(), "viewport ok: {vp}");
+    let pre = c.call("evaluate", json!({"expression": STATE}));
+    let pre_arr = pre
+        .pointer("/structuredContent/value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
 
-    c.call_id(json!(10), "screenshot", json!({"deterministic": true}));
+    c.call_id(
+        json!(10),
+        "screenshot",
+        json!({"deterministic": true, "width": 640, "height": 480}),
+    );
     std::thread::sleep(Duration::from_millis(400));
     c.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
@@ -490,12 +492,12 @@ fn cancelled_call_is_silent() {
         .unwrap_or_default();
     assert_eq!(
         arr.first().and_then(|v| v.as_f64()),
-        Some(900.0),
+        pre_arr.first().and_then(|v| v.as_f64()),
         "innerWidth restored after the cancel: {state}"
     );
     assert_eq!(
         arr.get(1).and_then(|v| v.as_f64()),
-        Some(700.0),
+        pre_arr.get(1).and_then(|v| v.as_f64()),
         "innerHeight restored after the cancel: {state}"
     );
     assert_eq!(
@@ -506,6 +508,65 @@ fn cancelled_call_is_silent() {
 
     let _ = c.call("close", json!({}));
     std::fs::remove_dir_all(&dir).ok();
+    drop(c.stdin);
+    let mut child = c.child;
+    for _ in 0..100 {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert!(status.success(), "server exit status: {status}");
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => panic!("try_wait: {e}"),
+        }
+    }
+    child.kill().ok();
+    panic!("server did not exit after stdin EOF");
+}
+
+#[test]
+fn duplicate_id_supersede_waits_for_critical_restore() {
+    let mut c = Client::spawn(&[("GLADIUS_TEST_CRITICAL_DELAY_MS", "1500")]);
+    c.initialize();
+    let nav = c.call("navigate", json!({"url": fixture("layout.html")}));
+    assert!(nav.get("isError").is_none(), "navigate ok: {nav}");
+    const STATE: &str = "[window.innerWidth, window.innerHeight, \
+        document.getElementById('__gladius_deterministic') === null]";
+    let pre = c.call("evaluate", json!({"expression": STATE}));
+    let pre_arr = pre
+        .pointer("/structuredContent/value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    c.call_id(
+        json!(10),
+        "screenshot",
+        json!({"deterministic": true, "width": 640, "height": 480}),
+    );
+    c.call_id(json!(10), "evaluate", json!({"expression": "1 + 1"}));
+    let ev = c.wait_id(&json!(10), Duration::from_secs(30), "superseding evaluate");
+    assert_eq!(
+        ev.pointer("/result/structuredContent/value"),
+        Some(&json!(2)),
+        "superseding call answers after the critical restore: {ev}"
+    );
+    let state = c.call("evaluate", json!({"expression": STATE}));
+    let arr = state
+        .pointer("/structuredContent/value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        arr.first().and_then(|v| v.as_f64()),
+        pre_arr.first().and_then(|v| v.as_f64()),
+        "innerWidth restored, never dropped mid-capture: {state}"
+    );
+    assert_eq!(
+        arr.get(2).and_then(|v| v.as_bool()),
+        Some(true),
+        "no freeze stylesheet left behind: {state}"
+    );
+    let _ = c.call("close", json!({}));
     drop(c.stdin);
     let mut child = c.child;
     for _ in 0..100 {

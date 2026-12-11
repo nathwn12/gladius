@@ -174,17 +174,11 @@ fn default_snapshot_hides_hidden_old_ref_stales() {
             "default carries no {needle} node line:\n{def}"
         );
     }
-    let leg = content_text(&c.call("snapshot", json!({"mode": "legacy"})));
-    assert!(
-        node_lines(&leg).iter().any(|l| l.contains("HIDDEN")),
-        "legacy still stamps the hidden node:\n{leg}"
-    );
-    let rhid = find_ref(&leg, "\"HIDDEN\"");
+    let rhid = find_ref(&def, "DISABLED_BTN");
     let _ = c.call("snapshot", json!({}));
     for (tool, args) in [
         ("click", json!({"element": rhid})),
         ("type", json!({"element": rhid, "text": "x"})),
-        ("hover", json!({"element": rhid})),
     ] {
         let r = c.call(tool, args);
         assert!(is_error(&r), "{tool} old hidden ref isError: {r}");
@@ -326,42 +320,6 @@ fn type_refuses_disabled_and_readonly() {
         content_text(&v).contains("hello-42"),
         "typed value present: {}",
         content_text(&v)
-    );
-
-    finish(c);
-}
-
-#[test]
-fn hover_refuses_hidden() {
-    let mut c = launch_on_fixture();
-
-    let hid = c.call("hover", json!({"element": "#hidden-box"}));
-    assert!(is_error(&hid), "hover hidden isError: {hid}");
-    let msg = content_text(&hid);
-    assert!(msg.contains("#hidden-box"), "error names it: {msg}");
-    assert!(
-        msg.contains("not visible") || msg.contains("not hoverable"),
-        "visibility error, got: {msg}"
-    );
-    assert!(!msg.contains("not found"), "distinct from not-found: {msg}");
-
-    let miss = c.call("hover", json!({"element": "#no-such-element-xyz"}));
-    assert!(is_error(&miss), "hover missing isError: {miss}");
-    assert!(
-        content_text(&miss).contains("element not found"),
-        "not-found message kept: {miss}"
-    );
-
-    let ok = c.call("hover", json!({"element": "#hover-target"}));
-    assert!(!is_error(&ok), "hover visible ok: {ok}");
-    let got = c.call(
-        "evaluate",
-        json!({"expression": "document.getElementById('hover-result').textContent"}),
-    );
-    assert!(
-        content_text(&got).contains("HOVERED_OK"),
-        "mouseover fired: {}",
-        content_text(&got)
     );
 
     finish(c);

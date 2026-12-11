@@ -113,11 +113,9 @@ fn exact_tools_capabilities(caps: &Value) {
     assert_eq!(
         caps,
         &json!({
-            "tools": {"listChanged": false},
-            "resources": {},
-            "extensions": {"io.modelcontextprotocol/skills": {}}
+            "tools": {"listChanged": false}
         }),
-        "capabilities must include tools, resources and skills extension"
+        "capabilities must include tools only"
     );
 }
 
@@ -216,7 +214,7 @@ fn tools_list_versioning() {
         .get("tools")
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "25 tools, got {}", tools.len());
+    assert_eq!(tools.len(), 14, "14 tools, got {}", tools.len());
 
     let legacy = c.result("tools/list", json!({}));
     assert!(
@@ -227,7 +225,7 @@ fn tools_list_versioning() {
         .get("tools")
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "25 tools legacy");
+    assert_eq!(tools.len(), 14, "14 tools legacy");
 }
 
 #[test]
@@ -266,7 +264,7 @@ fn unsupported_meta_version() {
         json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}),
     );
     let err = resp.get("error").expect("must be protocol error");
-    assert_eq!(err.get("code"), Some(&json!(-32602)), "code -32602: {resp}");
+    assert_eq!(err.get("code"), Some(&json!(-32022)), "code -32022: {resp}");
     let data = err.get("data").expect("data present");
     assert_eq!(
         data.get("supported"),
@@ -312,24 +310,18 @@ fn unknown_methods_rejected() {
     }
 }
 
-/// An advertised resources capability must answer: -32601 makes clients
-/// that honour capabilities give up before any tool runs.
+/// No resources capability is advertised, so resources and skills
+/// methods are unknown methods (-32601).
 #[test]
-fn resources_list_is_implemented() {
+fn resources_not_advertised() {
     let mut c = Client::spawn();
-    let r = c.result("resources/list", json!({}));
-    let resources = r
-        .get("resources")
-        .and_then(|x| x.as_array())
-        .expect("resources/list returns a resources array, never -32601");
-    assert!(
-        resources.is_empty(),
-        "no standalone resources advertised: {r}"
-    );
+    for m in ["resources/list", "skills/list"] {
+        let resp = c.request(m, json!({}));
+        let err = resp.get("error").expect("must be protocol error");
+        assert_eq!(err.get("code"), Some(&json!(-32601)), "{m} code: {resp}");
+    }
 }
 
-/// Model providers reject a request whose inputSchema ROOT carries a
-/// combinator. Property-level combinators are legal.
 #[test]
 fn tools_input_schemas_have_provider_safe_roots() {
     let mut c = Client::spawn();
@@ -338,7 +330,7 @@ fn tools_input_schemas_have_provider_safe_roots() {
         .get("tools")
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "25 tools");
+    assert_eq!(tools.len(), 14, "14 tools");
     for t in tools {
         let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("?");
         let schema = t
@@ -544,23 +536,12 @@ fn expected_hints(name: &str) -> (bool, bool, bool, bool) {
         "evaluate" => (false, true, false, true),
         "wait_for" => (true, false, true, false),
         "targets" => (false, false, true, false),
-        "dialog" => (false, false, true, false),
-        "history" => (false, false, false, true),
         "network" => (false, false, false, false),
-        "cdp" => (false, true, false, true),
         "console" => (false, false, false, false),
-        "upload" => (false, true, true, false),
         "fetch_text" => (true, false, true, true),
-        "hover" => (false, false, true, true),
-        "select" => (false, false, true, false),
-        "key" => (false, true, false, true),
-        "viewport" => (false, false, true, false),
-        "tabs" => (false, true, false, true),
         "close" => (false, true, true, false),
-        "storage" => (false, true, false, false),
         "assert_layout" => (true, false, true, false),
         "layout" => (true, false, true, false),
-        "visual" => (false, true, false, false),
         other => panic!("unexpected tool {other}"),
     }
 }
@@ -570,7 +551,7 @@ fn assert_tool_schemas(listed: &Value, label: &str) {
         .get("tools")
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "25 tools ({label})");
+    assert_eq!(tools.len(), 14, "14 tools ({label})");
     for t in tools {
         let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("?");
         let out = t
