@@ -12,31 +12,17 @@ use tokio::task::JoinHandle;
 use crate::browser::Browser;
 use crate::tools::{self, ToolCode, ToolReason};
 
-/// G1 version matrix.
 const LEGACY_1: &str = "2025-06-18";
 const LEGACY_2: &str = "2025-11-25";
 const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 
-/// Cap on concurrent in-flight `tools/call` tasks. Past this the server
-/// answers `-32603 Server busy` instead of queueing unboundedly.
 const MAX_IN_FLIGHT_CALLS: usize = 4;
 
-/// Total budget for one `tools/call` (S2.3). A wedged renderer used to turn
-/// one call into minutes while holding the execution lock; the budget is what
-/// makes "no call exceeds a budget" a guarantee instead of a hope.
 const DEFAULT_TOOL_BUDGET_MS: u64 = 90_000;
-/// Bounds of the per-call `_budgetMs` override.
 const MIN_TOOL_BUDGET_MS: u64 = 2_000;
 const MAX_TOOL_BUDGET_MS: u64 = 600_000;
 
-/// Read and strip the per-call budget.
-///
-/// `_budgetMs` is an explicit exception to the unknown-argument gate: it is
-/// removed from the arguments before any tool sees them (so no tool's
-/// `check_unknown` allow-list has to name a framework argument) and validated
-/// here. Precedence: `_budgetMs`, then `GLADIUS_TOOL_BUDGET_MS` (tests), then
-/// the 90 s default.
 fn call_budget(args: &mut Value) -> Result<Duration, crate::tools::ToolErr> {
     if let Some(v) = args.as_object_mut().and_then(|o| o.remove("_budgetMs")) {
         return match v
@@ -62,9 +48,6 @@ fn call_budget(args: &mut Value) -> Result<Duration, crate::tools::ToolErr> {
     ))
 }
 
-/// Typed `timeout`/`budget_exceeded` tool result (S2.3): the call ran past its
-/// total budget and was stopped. `timeout` is the existing code; the guarantee
-/// that nothing exceeds a budget is what is new.
 fn budget_timeout(tool: &str, budget: Duration) -> Value {
     crate::tools::ToolErr::typed(
         format!(
@@ -86,9 +69,6 @@ fn quarantine_envelope(tool: &str) -> Value {
     .envelope()
 }
 
-/// Bound for lingering cancelled entries (an aborted task never runs its
-/// epilogue, so its entry stays until evicted). Live entries are never
-/// evicted: with a 4-slot semaphore only a handful can exist at once.
 const MAX_REGISTRY_ENTRIES: usize = 1024;
 
 fn supported_versions() -> Value {
@@ -150,7 +130,6 @@ fn server_info() -> Value {
     Value::Object(m)
 }
 
-/// Per-request modern detection: params._meta["io.modelcontextprotocol/protocolVersion"].
 fn requested_version(req: &Value) -> Option<String> {
     req.get("params")?
         .as_object()?
@@ -161,17 +140,10 @@ fn requested_version(req: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Canonical request-id key shared by dispatch and cancellation:
-/// `serde_json::to_string` of the raw id, so `1` and `"1"` never collide.
 fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_default()
 }
 
-/// True when the tool mutates browser or page state and must hold the
-/// execution lock. Read-only tools (snapshot, wait_for, fetch_text, targets
-/// list, console and network get) run lock-free so they overlap freely.
-/// screenshot and assert_layout lock only on their deterministic path,
-/// which mutates page-visible state for the duration of a capture.
 fn needs_exec_lock(name: &str, args: &Value) -> bool {
     match name {
         "navigate" | "click" | "type" | "evaluate" | "close" => true,
@@ -202,36 +174,16 @@ fn needs_exec_lock(name: &str, args: &Value) -> bool {
     }
 }
 
-/// One in-flight (or recently cancelled) call. Every transition happens
-/// under the single registry lock, so cancellation and response emission
-/// are totally ordered: either cancel wins (no send) or the send commits
-/// first (cancel becomes a no-op). The lock is never held across tool
-/// execution — only for check+send sized critical sections.
 struct CallState {
     handle: Option<JoinHandle<()>>,
-    /// Dispatch generation: a duplicate id supersedes the older entry, and
-    /// only the newest generation may emit for the id (the older task goes
-    /// silent without touching the new entry).
     gen: u64,
     cancelled: bool,
     emitted: bool,
-    /// Cancellation-safety gate for tools that mutate page-visible state and
-    /// restore it (`screenshot`, `assert_layout`, `visual`). The task holds
-    /// this for the WHOLE call; a cancel waits for it before aborting, so the
-    /// future can never be dropped mid-restore with the overrides applied and
-    /// the locks released. See `abort_after_critical`.
     critical: Arc<Mutex<()>>,
 }
 
-/// How long a cancel waits for an in-flight critical section before aborting
-/// anyway. Captures are bounded (settle cap + CDP per-call timeouts), so this
-/// only fires for a wedged engine - where leaving the page dirty is the lesser
-/// evil compared with a cancel that never returns.
 const CANCEL_GRACE: Duration = Duration::from_secs(60);
 
-/// Tools whose call mutates page-visible state and restores it before
-/// returning: their future must not be dropped mid-section. Every one of them
-/// is also exec-locked (`needs_exec_lock`), asserted by `exec_lock_tests`.
 fn needs_critical_section(name: &str, args: &Value) -> bool {
     match name {
         "close" => true,
@@ -252,22 +204,6 @@ fn needs_critical_section(name: &str, args: &Value) -> bool {
     }
 }
 
-/// Abort `handle` only once its critical section has finished.
-///
-/// A deterministic capture applies device-metrics/media/freeze-style
-/// overrides and restores them at the end of the call; `visual compare` opens
-/// a scratch target and closes it at the end. `JoinHandle::abort` drops the
-/// future at its next await point, which would skip that cleanup while the
-/// locks are released - leaving a stale override or a leaked tab.
-///
-/// The waiter therefore acquires the section gate and **holds it across the
-/// abort**: releasing it first would let a task that is already queued on the
-/// gate slip into the mutating section in the window before the abort lands
-/// (the runtime polls tasks on other workers, so that window is real). With
-/// the guard held, the task either never acquires the gate (it is aborted
-/// while queued) or finished the section before the guard was handed over, in
-/// which case the abort is a no-op. The response is already suppressed by the
-/// `cancelled` flag, so nothing is emitted either way.
 fn abort_after_critical(handle: JoinHandle<()>, critical: Arc<Mutex<()>>) {
     tokio::spawn(async move {
         match tokio::time::timeout(CANCEL_GRACE, critical.lock()).await {
@@ -293,18 +229,12 @@ fn abort_after_critical(handle: JoinHandle<()>, critical: Arc<Mutex<()>>) {
     });
 }
 
-/// Test-only hook (never set in production): skip the abort after taking the
-/// gate, so the section's liveness recheck is the only defence left.
 fn test_abort_skip() -> bool {
     std::env::var("GLADIUS_TEST_ABORT_SKIP")
         .map(|v| !v.trim().is_empty() && v.trim() != "0")
         .unwrap_or(false)
 }
 
-/// Test-only hook (never set in production): hold the section gate for this
-/// many milliseconds before issuing a cancelled call's abort. It exists so the
-/// entry-race test can prove that a task queued on the gate cannot enter the
-/// mutating section while the abort is being issued.
 fn test_abort_hold_ms() -> Option<u64> {
     std::env::var("GLADIUS_TEST_ABORT_HOLD_MS")
         .ok()
@@ -312,9 +242,6 @@ fn test_abort_hold_ms() -> Option<u64> {
         .filter(|ms| *ms > 0)
 }
 
-/// Test-only hook (never set in production): pause the dispatch task after the
-/// execution lock and before the section gate, so a cancel can land exactly in
-/// the "liveness checked, section not yet entered" window.
 fn test_entry_ms() -> Option<u64> {
     std::env::var("GLADIUS_TEST_ENTRY_MS")
         .ok()
@@ -331,9 +258,6 @@ fn test_grace_ms() -> Option<u64> {
 
 type Registry = Arc<Mutex<HashMap<String, CallState>>>;
 
-/// Drop lingering cancelled entries (aborted tasks never run their
-/// epilogue) once the registry grows past its bound. Live entries are
-/// never touched.
 fn evict_stale_locked(map: &mut HashMap<String, CallState>) {
     if map.len() <= MAX_REGISTRY_ENTRIES {
         return;
@@ -341,8 +265,6 @@ fn evict_stale_locked(map: &mut HashMap<String, CallState>) {
     map.retain(|_, s| !(s.cancelled && s.handle.is_none()));
 }
 
-/// True when (`key`, `gen`) still owns its entry and has not been
-/// cancelled. Brief registry probe; never held across tool execution.
 async fn is_live(registry: &Registry, key: &str, gen: u64) -> bool {
     matches!(
         registry.lock().await.get(key),
@@ -350,8 +272,6 @@ async fn is_live(registry: &Registry, key: &str, gen: u64) -> bool {
     )
 }
 
-/// Remove the entry only when it is still ours; a superseded or evicted
-/// entry belongs to someone else (or nobody) and is left alone.
 async fn remove_if_mine(registry: &Registry, key: &str, gen: u64) {
     let mut map = registry.lock().await;
     if matches!(map.get(key), Some(st) if st.gen == gen) {
@@ -359,13 +279,6 @@ async fn remove_if_mine(registry: &Registry, key: &str, gen: u64) {
     }
 }
 
-/// Try to commit `resp` for (`key`, `gen`): under the single registry lock,
-/// send at most once and only when live. Check, mark, and send happen in
-/// one critical section (the unbounded send never blocks, so no await
-/// under lock), which closes the cancel-after-check race: a cancel either
-/// lands before the commit (no send) or after it (harmless no-op).
-/// Always removes OUR entry; never another generation's. Returns true when
-/// the response was sent.
 async fn commit_emit(
     registry: &Registry,
     key: &str,
@@ -392,18 +305,11 @@ async fn commit_emit(
     sent
 }
 
-/// Response for a tool task that panicked: a protocol-level `-32603` for
-/// the id (emitted only when the call was not cancelled), then cleanup via
-/// the normal commit path.
 fn panic_response(id: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id,
         "error": {"code": -32603, "message": "internal error"}})
 }
 
-/// Answer a call whose total budget ran out (S2.3): the typed
-/// `timeout`/`budget_exceeded` result, committed so it is the only response
-/// for the id. The caller drops the execution lock and lets the task end
-/// (which releases the permit) immediately afterwards.
 async fn commit_budget(
     registry: &Registry,
     key: &str,
@@ -418,24 +324,8 @@ async fn commit_budget(
     commit_emit(registry, key, gen, resp, tx).await;
 }
 
-/// Output of one work task: the tool result, or the payload of a panic.
 type WorkOutput = Result<Value, Box<dyn std::any::Any + Send>>;
 
-/// The tool work of one call, in a task of its own.
-///
-/// The work runs separately from the dispatch task so a budget timeout can
-/// release the execution lock (owned by the dispatch task) while a
-/// section-holding call - a deterministic capture, a compare - is still
-/// finishing its restore: the dispatch task returns, the lock guard drops, and
-/// the work task keeps the section gate until the call is done. The section,
-/// not the execution lock, is what forbids a second mutation overlapping a
-/// still-running one.
-///
-/// Dropping this handle ABORTS the work, which is what the old in-task future
-/// did when the dispatch task died (cancel, supersede, shutdown). The budget
-/// path for a critical call holds the exec lock through the restore grace;
-/// on grace exhaustion the session is invalidated and quarantined while a
-/// reaper tracks the worker to completion (see poison_capture).
 struct CallWork(Option<JoinHandle<WorkOutput>>);
 
 impl CallWork {
@@ -459,8 +349,6 @@ impl Drop for CallWork {
     }
 }
 
-/// One stdin frame, read as bytes so a non-UTF-8 byte is a recoverable
-/// protocol error instead of a fatal reader failure.
 #[derive(Debug, PartialEq, Eq)]
 enum FrameRead {
     Frame(String),
@@ -468,20 +356,6 @@ enum FrameRead {
     Eof,
 }
 
-/// Read one frame from stdin: bytes up to and including the next `\n`, or every
-/// remaining byte when the stream ends without one.
-///
-/// The terminator is stripped exactly as `BufRead::lines` strips it (tokio
-/// `io/util/lines.rs`): drop ONE trailing `\n`, then at most ONE `\r`. So `x\n`
-/// and `x\r\n` are both `x`, `x\r\r\n` is `x\r` (the inner `\r` is payload), and
-/// a `\r` with no `\n` after it is payload too. Nothing else is touched, so the
-/// frame reaching `serde_json` is the rest of the bytes the client sent.
-///
-/// `Eof` means a read that consumed zero bytes, nothing more: a final frame
-/// arriving WITHOUT a trailing `\n` is delivered first as `Frame`/`NotUtf8`
-/// data, and only the following call returns `Eof`. A frame that is not valid
-/// UTF-8 is `NotUtf8`, never an `io::Error`: JSON text is UTF-8 by definition,
-/// so the caller answers `-32700` and keeps serving.
 async fn read_frame<R>(reader: &mut R) -> std::io::Result<FrameRead>
 where
     R: tokio::io::AsyncBufRead + Unpin,
@@ -503,24 +377,6 @@ where
     }
 }
 
-/// Serve MCP over stdio: newline-delimited JSON-RPC 2.0.
-/// STDOUT carries only protocol frames; ALL logs go to STDERR.
-///
-/// Concurrency shape (G2a):
-/// - fast methods (initialize, server/discover, tools/list, ping,
-///   notifications) run inline on the read loop: they never block behind
-///   a running tool.
-/// - `tools/call` runs on a spawned task per request, capped by a
-///   semaphore (4): past the cap the call is refused `-32603 Server busy`.
-/// - one writer task owns stdout; every response travels through an
-///   unbounded mpsc channel, so frames are whole lines, never interleaved.
-///   A oneshot signals writer exit; the writer `JoinHandle` is awaited
-///   exactly once on the shutdown path, so a dead stdout can never panic
-///   the server.
-/// - `notifications/cancelled` aborts the matching in-flight call task;
-///   the aborted call emits no response (single-lock commit).
-///
-/// Shutdown (EOF or dead stdout) always closes the browser and exits 0.
 pub async fn serve() -> Result<(), String> {
     let browser = Arc::new(Browser::new());
     let exec = Arc::new(Mutex::new(()));
@@ -557,7 +413,7 @@ pub async fn serve() -> Result<(), String> {
             }
         };
         let line = match next {
-            FrameRead::Eof => break, // EOF: cleanup below.
+            FrameRead::Eof => break,
             FrameRead::NotUtf8 => {
                 if send_resp(
                     &tx,
@@ -691,8 +547,6 @@ pub async fn serve() -> Result<(), String> {
     Ok(())
 }
 
-/// Best-effort send through the writer channel: `Err` when the writer is
-/// gone, in which case the read loop must stop.
 fn send_resp(tx: &mpsc::UnboundedSender<Value>, v: Value) -> Result<(), ()> {
     tx.send(v).map_err(|_| ())
 }
@@ -708,10 +562,6 @@ fn known_tool(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `notifications/cancelled`: under the single registry lock, mark the call
-/// cancelled and abort it from a detached waiter, so a capture still finishes
-/// its restore. The notification itself gets no response. Unknown, completed,
-/// evicted, and already-emitted ids are no-ops.
 async fn handle_cancel(req: &Value, registry: &Registry, _tx: &mpsc::UnboundedSender<Value>) {
     let Some(rid) = req.get("params").and_then(|p| p.get("requestId")) else {
         return;
@@ -735,12 +585,6 @@ async fn handle_cancel(req: &Value, registry: &Registry, _tx: &mpsc::UnboundedSe
     }
 }
 
-/// Route one `tools/call` request: inline validation errors go straight to
-/// the writer; a duplicate in-flight id supersedes the older generation
-/// first (idempotent with the read-loop supersede); then valid calls spawn
-/// a task (or are refused `-32603` past the semaphore cap — the superseded
-/// old call stays silent, so the busy error is the single in-flight
-/// response for the id; completed ids remain free for sequential reuse).
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_call(
     req: Value,
@@ -1124,8 +968,8 @@ async fn handle_fast(req: &Value, _browser: &Arc<Browser>) -> Option<Value> {
             "ttlMs": 0,
             "cacheScope": "private"
         }})),
-        "notifications/initialized" => None, // notification: no reply
-        "notifications/cancelled" => None,   // handled in the read loop; never a reply
+        "notifications/initialized" => None,
+        "notifications/cancelled" => None,
         "ping" => {
             let mut result = json!({});
             if modern {
@@ -1156,8 +1000,6 @@ mod frame_read_tests {
     use super::{read_frame, FrameRead};
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    /// Every payload our reader produces from `bytes`, plus the count of
-    /// non-UTF-8 frames it reported.
     async fn ours(bytes: &[u8]) -> (Vec<String>, usize) {
         let mut reader = BufReader::new(bytes);
         let mut frames = Vec::new();
@@ -1175,7 +1017,6 @@ mod frame_read_tests {
         (frames, not_utf8)
     }
 
-    /// The reference implementation: tokio's own `Lines` over the same bytes.
     async fn reference(bytes: &[u8]) -> Result<Vec<String>, std::io::Error> {
         let mut lines = BufReader::new(bytes).lines();
         let mut out = Vec::new();
@@ -1212,13 +1053,6 @@ mod frame_read_tests {
         );
     }
 
-    /// Differential: our reader and tokio's `Lines` run the same bytes through
-    /// two independent implementations and the resulting sequences must be
-    /// equal value-for-value. Any future change to the stripping logic that
-    /// diverges from `Lines` fails here even if the five named shapes above
-    /// still pass, because the vector list covers mixed, repeated, bare and
-    /// missing terminators (and the fixture set is asserted non-trivial and
-    /// non-empty, so a reader that produced nothing cannot agree by accident).
     #[tokio::test]
     async fn differential_against_tokio_lines() {
         let vectors: Vec<&[u8]> = vec![
@@ -1326,15 +1160,6 @@ mod concurrency_tests {
         );
     }
 
-    /// The abort waiter TAKES the section gate before aborting (the code holds
-    /// that guard across `handle.abort()`, with no await between the two).
-    /// Measured here: while the abort is pending the gate is unavailable to
-    /// everyone else - which is what stops a task queued on the gate from being
-    /// admitted around the abort. Without the acquisition (the pre-fix
-    /// `handle.abort()`-only waiter) the gate stays free and this fails. The
-    /// complementary defence - a cancelled call bailing on the liveness recheck
-    /// under that gate - is proven end-to-end in
-    /// `tests/concurrency.rs::cancel_while_queued_never_enters_the_section`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn abort_waiter_takes_the_section_gate_first() {
         let child = tokio::spawn(async {
@@ -1397,13 +1222,6 @@ mod concurrency_tests {
     }
 }
 
-/// Blocking fix 2, mechanism level: the dispatcher serializes exactly the
-/// tools `needs_exec_lock` names. A deterministic capture mutates page-visible
-/// state (metrics override, emulated media, freeze stylesheet) and restores it,
-/// so `screenshot`, `assert_layout` (its `screenshotOnFail` capture) and
-/// `visual` must be in that set. This is the assertion that goes red if the
-/// lock classification regresses - the integration tests then prove the
-/// behaviour it buys.
 #[cfg(test)]
 mod exec_lock_tests {
     use super::needs_exec_lock;

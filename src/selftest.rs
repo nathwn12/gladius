@@ -1,8 +1,5 @@
 use crate::browser::Browser;
 
-/// Internal end-to-end check: drives a temp fixture page through the real
-/// browser path (navigate -> snapshot -> evaluate -> click -> close).
-/// Prints PASS/FAIL lines; returns the process exit code.
 pub async fn run() -> i32 {
     let mut failures = 0;
     let mut check = |name: &str, ok: bool, detail: &str| {
@@ -843,7 +840,6 @@ fn content_text(v: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// The PNG base64 of the first `image` content block (screenshot replies).
 fn content_image(v: &serde_json::Value) -> String {
     v.get("content")
         .and_then(|c| c.as_array())
@@ -854,9 +850,6 @@ fn content_image(v: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// Minimal MCP server child used by the selftest checks that need the real
-/// dispatch path (registry, cancellation, exec lock). Synchronous on purpose:
-/// the selftest runtime is current-thread and nothing else is in flight.
 struct McpChild {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -879,7 +872,7 @@ impl McpChild {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd
             .spawn()
@@ -979,7 +972,6 @@ fn sc_of(v: &serde_json::Value) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// First per-check record with this check name.
 fn find_check<'a>(sc: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
     sc.get("checks")?
         .as_array()?
@@ -987,9 +979,6 @@ fn find_check<'a>(sc: &'a serde_json::Value, name: &str) -> Option<&'a serde_jso
         .find(|c| c.get("check").and_then(|v| v.as_str()) == Some(name))
 }
 
-/// PNG IHDR dimensions (bytes 16..24). Dependency free: the signature and
-/// the header are all this needs, and it proves a capture is a real frame of
-/// the expected size rather than an empty payload.
 fn png_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if bytes.len() < 24 || bytes[0..8] != SIG || &bytes[12..16] != b"IHDR" {
@@ -1000,8 +989,6 @@ fn png_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// Attach to the page target whose URL contains `needle` and return its
-/// session id (used to drive a NON-active, backgrounded page directly).
 async fn background_session(b: &Browser, needle: &str) -> Option<String> {
     let targets = b
         .cdp_raw("Target.getTargets", serde_json::json!({}), None)
@@ -1039,10 +1026,6 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-/// Loopback HTTP traffic source for the network-idle selftest (local only).
-/// `/fast` answers at once; `/hang` holds the response open past every
-/// test budget so the wait must take its timeout path. Returns the port
-/// and the accept-loop handle (aborted by the caller when done).
 async fn loopback_server() -> (u16, tokio::task::JoinHandle<()>) {
     let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -1087,10 +1070,6 @@ async fn loopback_server() -> (u16, tokio::task::JoinHandle<()>) {
     (port, h)
 }
 
-/// Closed-shadow-root fixture for the S2.5 selftest checks: a `mode:"closed"`
-/// root, which no selector can pierce, holding one button whose click count
-/// the page exposes. The answer (typed, or reachable by `@eN`) is whatever the
-/// pinned engine does and is reported by the check, never assumed.
 pub const SHADOW_CLOSED_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>closed shadow</title></head>
 <body style="margin:8px;font:16px monospace">
