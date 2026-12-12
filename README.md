@@ -135,6 +135,10 @@ To attach to a browser you run yourself, add `"environment": { "GLADIUS_CDP_URL"
 - The server runtime ships in the npm tarball and provisions offline. Only the pinned browser is fetched from Google on first run; set `GLADIUS_CHROMIUM` to an existing binary to skip that.
 - Headless only: Gladius Flash never opens a visible window. To watch a real browser, start your own and attach with `GLADIUS_CDP_URL`.
 
+## Development
+
+Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rust-toolchain.toml`, Node 22.14 or newer and npm 11.5.1 or newer. Build, format-check, lint and test with `cargo build --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-run`, then run `node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe` and `node scripts/docs-check.mjs --strict`. Full local setup, test tiers and release steps live in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Contributing and release gates
 
 Build commands, the static gate, the test tiers and the release lane live in [CONTRIBUTING.md](CONTRIBUTING.md), which links to the detailed [Publishing](docs/PUBLISHING.md) and [Architecture](docs/ARCHITECTURE.md) docs. They are repo process, not package surface.
@@ -151,5 +155,9 @@ Build commands, the static gate, the test tiers and the release lane live in [CO
 - [Contributing](CONTRIBUTING.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 - [MIT](LICENSE)
+
+## License
+
+Released under the MIT License. See [LICENSE](LICENSE) for the full text.
 
 <p align="center"><sub>Built by nathwn12</sub></p>
