@@ -1,39 +1,11 @@
-//! Layout geometry without pixels.
-//!
-//! - `assert_layout`: one call proves a set of geometric invariants for one
-//!   or many targets (`exists`, `visible`, `stableFrames`, `box`, `hitTarget`,
-//!   `computed`, `noOverflow`, `inViewport`) and returns a per-check record.
-//!   `deterministic:true` measures under the same freeze a deterministic
-//!   capture uses, because that capture measures the animation-off state; the
-//!   reply then echoes `freezeApplied`.
-//! - `layout`: the "where is it actually" primitive - a box, scroll size,
-//!   computed display/visibility/opacity, a z-order hint and every detected
-//!   overlapping pair for each match of a selector or ref list.
-//!
-//! Every measured value comes from the engine: `DOM.getBoxModel` (calibrated per-session: viewport vs document, decided at bind time by comparing its border quad against `DOM.getContentQuads` (document coords) and scroll offset; all conversions branch on the stored mode) /
-//! `DOM.getContentQuads` for boxes and `Runtime.evaluate` for
-//! `getBoundingClientRect`, scroll sizes, computed styles, paint order and
-//! hit-testing. Nothing is estimated, and the two geometry sources are
-//! reported side by side (`box` vs `rect`) so a disagreement is visible
-//! rather than hidden.
-//!
-//! Main frame only: a ref (`@eN`) or a CSS selector resolves in the active
-//! page's document.
-
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
 use crate::tools::{ToolCode, ToolErr, ToolReason};
 
-/// Maximum number of nodes a single selector may match before the call
-/// is rejected with a typed error. Prevents unbounded DOM fan-out (selector="*")
-/// from exhausting time or memory; over-cap must error typed or truncate with an explicit flag,
-/// never silently partial-measure.
 const LAYOUT_SELECTOR_CAP: usize = 500;
-/// Chunk size for the overlap double loop before yielding and checking the call budget.
 const OVERLAP_YIELD_EVERY: usize = 256;
 
-/// One requested target: an AX ref id (`eN`) or a CSS selector.
 #[derive(Clone)]
 pub enum Spec {
     Ref(String),
@@ -41,10 +13,6 @@ pub enum Spec {
 }
 
 impl Spec {
-    /// The selector used by the DOM lookup. Only a ref the snapshot issued
-    /// through the explicit `mode:"legacy"` path (which stamps the page) has
-    /// no backend id and reaches this lookup; an AX ref resolves by node
-    /// identity instead - the same resolver the action tools use.
     fn legacy_selector(&self) -> String {
         match self {
             Spec::Ref(id) => format!("[data-gladius-ref=\"{id}\"]"),
@@ -60,12 +28,6 @@ impl Spec {
     }
 }
 
-/// A resolved DOM node: which target label it answers to, the spec it belongs
-/// to (`key`, also the grouping key), its frontend node id for
-/// `DOM.getBoxModel`, and - for a ref resolved by node identity - the live JS
-/// object the in-page facts are read from. A node resolved through a selector
-/// (or a legacy ref) carries `object_id: None` and is measured by
-/// `querySelectorAll(selector)[index]`.
 struct Node {
     label: String,
     key: String,
@@ -75,9 +37,6 @@ struct Node {
     object_id: Option<String>,
 }
 
-/// A box in CSS px. `doc` uses the engine's page coordinates,
-/// `viewport` has the live scroll offset removed (what is on screen and what
-/// `Input.dispatchMouseEvent` / a screenshot clip uses).
 #[derive(Clone, Copy)]
 struct Rect {
     x: f64,
@@ -119,7 +78,6 @@ fn rect_of(v: &Value) -> Option<Rect> {
     })
 }
 
-/// Parse a quad (`[x1,y1,...]`, 8 numbers) into its axis-aligned bounds.
 fn quad_rect(q: &Value) -> Option<Rect> {
     let a = q.as_array()?;
     if a.len() < 8 {
@@ -160,13 +118,6 @@ async fn root_node(browser: &Browser) -> Result<i64, ToolErr> {
         })
 }
 
-/// Resolve every spec to its matching nodes. A ref resolves through the
-/// node identity `snapshot` recorded (backend id -> `DOM.resolveNode` ->
-/// `Runtime.callFunctionOn`), exactly like `click`/`type`/`hover`/`select`/
-/// `upload`: the default AX path never stamps `data-gladius-ref` into the
-/// page, so an attribute lookup here would find nothing. A node the DOM no
-/// longer knows is a typed `stale_ref`/`node_gone`, never a silent
-/// `exists:false`. An invalid selector is a typed `invalid_args`/`bad_value`.
 async fn resolve(browser: &Browser, tool: &str, specs: &[Spec]) -> Result<Vec<Node>, ToolErr> {
     let root = root_node(browser).await?;
     let mut out: Vec<Node> = Vec::new();
@@ -242,16 +193,8 @@ async fn resolve(browser: &Browser, tool: &str, specs: &[Spec]) -> Result<Vec<No
     Ok(out)
 }
 
-/// `isConnected`: the action tools' own liveness test for a resolved ref. A
-/// removed node keeps a detached JS wrapper, so `DOM.resolveNode` alone would
-/// still answer for it.
 const LIVE_FN: &str = "function() { return !!(this && this.isConnected); }";
 
-/// Frontend node id for a backend id the snapshot recorded, so the geometry
-/// primitives (`DOM.getBoxModel` / `DOM.getContentQuads`) measure the exact
-/// node the ref names - including one inside an open shadow root, which a
-/// document-level `querySelectorAll` cannot reach. A backend id the page has
-/// dropped (removed node) is a typed `stale_ref`/`node_gone`.
 async fn frontend_node(
     browser: &Browser,
     tool: &str,
@@ -278,9 +221,6 @@ async fn frontend_node(
     Ok(node_id)
 }
 
-/// Border box from `DOM.getBoxModel` (page coordinates) plus the content quad
-/// count from `DOM.getContentQuads`. `None` means the node has no layout box
-/// (display:none, detached, zero-size) - a measurement, not an error.
 async fn box_geom(browser: &Browser, node_id: i64) -> Result<Option<(Rect, i64)>, ToolErr> {
     let bm = match browser
         .command("DOM.getBoxModel", json!({"nodeId": node_id}), true)
@@ -317,9 +257,6 @@ async fn box_geom(browser: &Browser, node_id: i64) -> Result<Option<(Rect, i64)>
     Ok(Some((rect, quads)))
 }
 
-/// Live element facts from `Runtime.evaluate`: rect, scroll size, computed
-/// display/visibility/opacity (plus the requested extra properties), paint
-/// order, hit test at the centre and the viewport box.
 async fn element_info(
     browser: &Browser,
     node: &Node,
@@ -368,10 +305,6 @@ async fn element_info(
     Ok(Some(v))
 }
 
-/// Run one measurement body against the node. A ref resolved by node identity
-/// runs as `Runtime.callFunctionOn` with the element as `this` (so a node
-/// inside an open shadow root is measured directly); a selector or legacy-ref
-/// match is looked up in the page by `querySelectorAll(selector)[index]`.
 async fn run_on_node<F>(browser: &Browser, node: &Node, body: F) -> Result<Value, ToolErr>
 where
     F: Fn(&str) -> String,
@@ -391,9 +324,6 @@ where
     }
 }
 
-/// Sample the element's viewport rect once per animation frame, `frames`
-/// times. Each wait is raced against a timer so a background/shadowed page
-/// that starves rAF still returns a sample set instead of hanging.
 async fn stable_sample(browser: &Browser, node: &Node, frames: i64) -> Result<Vec<Rect>, ToolErr> {
     let n = frames.clamp(1, 60);
     let v = run_on_node(browser, node, |el| {
@@ -445,7 +375,6 @@ fn visible_of(info: &Value, has_box: bool) -> bool {
     has_box && display != "none" && vis != "hidden" && vis != "collapse" && opacity > 0.0
 }
 
-/// Parsed `checks` input.
 struct Checks {
     expect_exists: bool,
     visible: bool,
@@ -564,20 +493,11 @@ fn push(
                     "expected": expected, "actual": actual, "delta": delta}));
 }
 
-/// Compare one measured component, returning `(pass, delta)`.
 fn cmp(actual: f64, expected: f64, tol: f64) -> (bool, f64) {
     let d = actual - expected;
     ((d.abs() <= tol), d)
 }
 
-/// `assert_layout`: prove geometry without pixels.
-/// `assert_layout`: prove a set of geometric invariants per target.
-///
-/// `deterministic:true` measures under the SAME freeze the camera uses
-/// (S1.6): the walk is applied, the checks run, and the walk is undone before
-/// returning - on the error path too. Without it the geometry proof and the
-/// pixel proof disagree by construction, because a deterministic capture
-/// measures the animation-off state.
 pub async fn assert_layout(
     browser: &Browser,
     specs: &[Spec],
@@ -721,7 +641,6 @@ async fn assert_layout_inner(
         });
         let quad_rect = geom.map(|(r, _)| r);
         let quads = geom.map(|(_, q)| q).unwrap_or(0);
-        // Calibrated: DOM.getBoxModel mode determines viewport vs document mapping.
         let mode = browser
             .get_coord_mode()
             .await
@@ -995,8 +914,6 @@ async fn assert_layout_inner(
     Ok(out)
 }
 
-/// `layout`: boxes, scroll sizes, computed visibility and overlapping pairs
-/// for every match of the requested selectors/refs.
 pub async fn layout(
     browser: &Browser,
     specs: &[Spec],
@@ -1044,7 +961,6 @@ pub async fn layout(
         });
         let quad_rect = geom.map(|(r, _)| r);
         let quads = geom.map(|(_, q)| q).unwrap_or(0);
-        // Calibrated: DOM.getBoxModel mode determines viewport vs document mapping.
         let mode = browser
             .get_coord_mode()
             .await
@@ -1171,7 +1087,6 @@ mod layout_tests {
 
     #[test]
     fn selector_star_cap_is_documented_and_bounded() {
-        // The cap is part of the contract: selector="*" on a large DOM must return a typed bounded error promptly.
         assert_eq!(
             LAYOUT_SELECTOR_CAP, 500,
             "cap must be 500 and documented in the module comment"
@@ -1180,8 +1095,6 @@ mod layout_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overlap_aborts_typed_on_tiny_budget() {
-        // Exercise the deadline-aware overlap path: 2000 visible rects => ~2M pairs.
-        // With a 5ms test budget the computation must abort typed budget_exceeded instead of hanging.
         std::env::set_var("GLADIUS_TEST_LAYOUT_BUDGET_MS", "5");
         let mut rects: Vec<(String, Rect, bool)> = Vec::new();
         for i in 0..800 {
