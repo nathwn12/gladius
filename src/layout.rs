@@ -914,6 +914,39 @@ async fn assert_layout_inner(
     Ok(out)
 }
 
+async fn compute_overlaps(
+    rects: &[(String, Rect, bool)],
+    budget_ms: u64,
+) -> Result<Vec<Value>, ToolErr> {
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(budget_ms.saturating_sub(200));
+    let mut overlaps: Vec<Value> = Vec::new();
+    let mut pairs: usize = 0;
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            pairs += 1;
+            if pairs % OVERLAP_YIELD_EVERY == 0 {
+                if std::time::Instant::now() >= deadline {
+                    return Err(ToolErr::typed(
+                        format!("layout: overlap computation exceeded budget of {} ms ({} pairs, {} elements); raise _budgetMs or reduce scope", budget_ms, pairs, rects.len()),
+                        json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(), "tool": "layout", "budgetMs": budget_ms, "pairs": pairs, "count": rects.len()}),
+                    ));
+                }
+                tokio::task::yield_now().await;
+            }
+            let (a, ra, va) = &rects[i];
+            let (b, rb, vb) = &rects[j];
+            if !*va || !*vb {
+                continue;
+            }
+            if let Some((r, area)) = ra.intersect(*rb) {
+                overlaps.push(json!({"a": a, "b": b, "rect": r.to_json(), "area": area}));
+            }
+        }
+    }
+    Ok(overlaps)
+}
+
 pub async fn layout(
     browser: &Browser,
     specs: &[Spec],
@@ -1031,7 +1064,6 @@ pub async fn layout(
 
     let mut overlaps: Vec<Value> = Vec::new();
     if include_overlaps {
-        let start = std::time::Instant::now();
         let budget_ms: u64 = std::env::var("GLADIUS_TEST_LAYOUT_BUDGET_MS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1041,31 +1073,7 @@ pub async fn layout(
                     .and_then(|v| v.parse().ok())
             })
             .unwrap_or(90_000);
-        let deadline =
-            start + std::time::Duration::from_millis(budget_ms.saturating_sub(200).max(50));
-        let mut pairs: usize = 0;
-        for i in 0..rects.len() {
-            for j in (i + 1)..rects.len() {
-                pairs += 1;
-                if pairs % OVERLAP_YIELD_EVERY == 0 {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(ToolErr::typed(
-                            format!("layout: overlap computation exceeded budget of {} ms ({} pairs, {} elements); raise _budgetMs or reduce scope", budget_ms, pairs, rects.len()),
-                            json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(), "tool": "layout", "budgetMs": budget_ms, "pairs": pairs, "count": rects.len()}),
-                        ));
-                    }
-                    tokio::task::yield_now().await;
-                }
-                let (a, ra, va) = &rects[i];
-                let (b, rb, vb) = &rects[j];
-                if !*va || !*vb {
-                    continue;
-                }
-                if let Some((r, area)) = ra.intersect(*rb) {
-                    overlaps.push(json!({"a": a, "b": b, "rect": r.to_json(), "area": area}));
-                }
-            }
-        }
+        overlaps = compute_overlaps(&rects, budget_ms).await?;
     }
 
     let found = elements.len();
@@ -1095,7 +1103,6 @@ mod layout_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overlap_aborts_typed_on_tiny_budget() {
-        std::env::set_var("GLADIUS_TEST_LAYOUT_BUDGET_MS", "5");
         let mut rects: Vec<(String, Rect, bool)> = Vec::new();
         for i in 0..800 {
             rects.push((
@@ -1109,36 +1116,26 @@ mod layout_tests {
                 true,
             ));
         }
-        let start = std::time::Instant::now();
-        let budget_ms: u64 = std::env::var("GLADIUS_TEST_LAYOUT_BUDGET_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(90_000);
-        let deadline = start + std::time::Duration::from_millis(budget_ms.saturating_sub(1).max(1));
-        let mut pairs: usize = 0;
-        let mut aborted = false;
-        for i in 0..rects.len() {
-            for j in (i + 1)..rects.len() {
-                pairs += 1;
-                if pairs % super::OVERLAP_YIELD_EVERY == 0 {
-                    if std::time::Instant::now() >= deadline {
-                        aborted = true;
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-                let (_, ra, _) = &rects[i];
-                let (_, rb, _) = &rects[j];
-                let _ = ra.intersect(*rb);
-            }
-            if aborted {
-                break;
-            }
-        }
-        std::env::remove_var("GLADIUS_TEST_LAYOUT_BUDGET_MS");
-        assert!(
-            aborted,
-            "overlap with 800 elements and 5ms budget must abort typed, not hang (pairs={pairs})"
+        let err = compute_overlaps(&rects, 5)
+            .await
+            .expect_err("overlap with 800 elements and 5ms budget must abort typed, not hang");
+        let envelope = err.envelope();
+        let sc = envelope
+            .get("structuredContent")
+            .expect("typed error must carry structuredContent");
+        assert_eq!(
+            sc.get("code").and_then(|v| v.as_str()),
+            Some(ToolCode::Timeout.as_str())
+        );
+        assert_eq!(
+            sc.get("reason").and_then(|v| v.as_str()),
+            Some(ToolReason::BudgetExceeded.as_str())
+        );
+        assert_eq!(sc.get("budgetMs").and_then(|v| v.as_u64()), Some(5));
+        assert_eq!(sc.get("count").and_then(|v| v.as_u64()), Some(800));
+        assert_eq!(
+            sc.get("pairs").and_then(|v| v.as_u64()),
+            Some(super::OVERLAP_YIELD_EVERY as u64)
         );
     }
 }
