@@ -1,7 +1,7 @@
-# Zero GitHub Release pages: npm is the release. The version tag is the only
-# git write; no page is created, patched or uploaded. CI ships verified bytes.
-name: release
+name: npm-release
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       product_tag:
@@ -25,6 +25,10 @@ on:
         required: true
         type: boolean
         default: true
+      skip_ci_gate:
+        required: false
+        type: boolean
+        default: false
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
@@ -32,7 +36,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'nathwn12/gladius' && github.ref == 'refs/heads/main'
+    if: github.repository == 'nathwn12/gladius' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-2022
     permissions:
       actions: read
@@ -40,12 +44,12 @@ jobs:
       id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
-      PRODUCT_TAG: ${{ inputs.product_tag }}
-      COMMIT: ${{ inputs.commit }}
+      PRODUCT_TAG: ${{ inputs.product_tag || 'gladius' }}
+      COMMIT: ${{ inputs.commit || github.sha }}
       VERSION: ${{ inputs.version }}
       STAGING_RUN_ID: ${{ inputs.staging_run_id }}
       RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
-      DRY_RUN: ${{ inputs.dry_run }}
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -57,6 +61,13 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
       - name: assert lean workflow
         run: node scripts/check-release-workflow.mjs
+      - name: verify CI check-run for commit
+        if: github.event_name == 'push' || inputs.skip_ci_gate != true
+        shell: bash
+        run: |
+          count=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT}/check-runs?per_page=100" --jq '[.check_runs[] | select(.status == "completed" and .conclusion == "success" and (.name == "build" or .name == "test"))] | length')
+          echo "successful CI check-runs for ${COMMIT}: ${count}"
+          test "${count}" -ge 1
       - name: verify handoff
         run: node scripts/publish-release.mjs --prepare
       - name: rehearse exact tarball without publishing
@@ -64,5 +75,5 @@ jobs:
         working-directory: staged
         run: npm publish "gladius-mcp-$env:VERSION.tgz" --dry-run --ignore-scripts
       - name: publish exact checked bytes
-        if: inputs.dry_run == false
+        if: github.event_name == 'push' || inputs.dry_run == false
         run: node scripts/publish-release.mjs --publish

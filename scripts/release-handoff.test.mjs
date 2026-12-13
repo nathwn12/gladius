@@ -86,7 +86,7 @@ test("staging refuses unsafe blob inputs before network access", () => {
 });
 
 test("publishing workflow never rebuilds, deletes history or forces a shared tag", () => {
-  const text = readFileSync(".github/workflows/release.yml", "utf8");
+  const text = readFileSync(".github/workflows/npm-release.yml", "utf8");
   assert.doesNotMatch(text, /cargo build|cargo test|release delete|git push|overwrite_files: true/);
   assert.match(text, /staging_run_id:/);
   assert.match(text, /receipt_sha256:/);
@@ -181,7 +181,7 @@ test("staging checks live main and the version tag before any blob upload or dis
 
 test("publisher creates no release page and writes only the version tag", () => {
   const text = readFileSync("scripts/publish-release.mjs", "utf8");
-  assert.match(text, /versionTagName\(env\.VERSION\)/);
+  assert.match(text, /versionTagName\(version\)/);
   assert.match(text, /tagCommit\(ref\) === env\.COMMIT/);
   assert.match(text, /conflicting version tag/);
   assert.match(text, /api\("git\/refs"/);
