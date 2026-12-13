@@ -737,3 +737,73 @@ fn modern_cache_directives() {
         "tools/call keeps no cacheScope: {call}"
     );
 }
+
+/// A modern `tools/call` result must carry `resultType: "complete"` on
+/// every result path, including results produced before the tool itself
+/// runs (here: `_budgetMs` validation). The same call without modern
+/// `_meta` keeps the legacy shape with no `resultType`.
+#[test]
+fn modern_budget_error_carries_result_type() {
+    let mut c = Client::spawn();
+    let modern = c.result(
+        "tools/call",
+        json!({"name": "close", "arguments": {"_budgetMs": 1}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+    );
+    assert_eq!(
+        modern.get("resultType"),
+        Some(&json!("complete")),
+        "modern budget-error resultType: {modern}"
+    );
+    assert_eq!(
+        modern.get("isError"),
+        Some(&json!(true)),
+        "modern budget-error isError: {modern}"
+    );
+
+    let legacy = c.result(
+        "tools/call",
+        json!({"name": "close", "arguments": {"_budgetMs": 1}}),
+    );
+    assert!(
+        legacy.get("resultType").is_none(),
+        "legacy budget-error keeps no resultType: {legacy}"
+    );
+    assert_eq!(
+        legacy.get("isError"),
+        Some(&json!(true)),
+        "legacy budget-error isError: {legacy}"
+    );
+}
+
+/// Legacy `initialize` without a usable `protocolVersion` (missing, or a
+/// pre-2025-06-18 version) negotiates down to the latest legacy version
+/// instead of failing, and `tools/list` keeps the legacy shape after it.
+#[test]
+fn initialize_no_usable_version_negotiates_latest_legacy() {
+    let mut c = Client::spawn();
+    for params in [json!({}), json!({"protocolVersion": "2024-11-05"})] {
+        let r = c.result("initialize", params.clone());
+        assert_eq!(
+            r.get("protocolVersion"),
+            Some(&json!("2025-11-25")),
+            "initialize {params} negotiates to latest legacy: {r}"
+        );
+        assert!(
+            r.get("resultType").is_none(),
+            "initialize never carries resultType: {r}"
+        );
+        let listed = c.result("tools/list", json!({}));
+        assert!(
+            listed.get("resultType").is_none(),
+            "legacy tools/list keeps no resultType: {listed}"
+        );
+        assert_eq!(
+            listed
+                .get("tools")
+                .and_then(|t| t.as_array())
+                .map(|a| a.len()),
+            Some(14),
+            "14 tools after legacy initialize: {listed}"
+        );
+    }
+}

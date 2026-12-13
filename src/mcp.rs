@@ -61,6 +61,15 @@ fn budget_timeout(tool: &str, budget: Duration) -> Value {
     .envelope()
 }
 
+fn with_result_type(mut result: Value, modern: bool) -> Value {
+    if modern {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("resultType".to_string(), json!("complete"));
+        }
+    }
+    result
+}
+
 fn quarantine_envelope(tool: &str) -> Value {
     crate::tools::ToolErr::typed(
         format!("{tool}: not executed - a previous deterministic capture outcome is unknown (its worker wedged past the restore grace and the session was invalidated); nothing was started or retried; call close, then retry"),
@@ -310,6 +319,7 @@ fn panic_response(id: &Value) -> Value {
         "error": {"code": -32603, "message": "internal error"}})
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn commit_budget(
     registry: &Registry,
     key: &str,
@@ -317,10 +327,11 @@ async fn commit_budget(
     id: &Value,
     tool: &str,
     budget: Duration,
+    modern: bool,
     tx: &mpsc::UnboundedSender<Value>,
 ) {
     let resp = json!({"jsonrpc": "2.0", "id": id,
-        "result": budget_timeout(tool, budget)});
+        "result": with_result_type(budget_timeout(tool, budget), modern)});
     commit_emit(registry, key, gen, resp, tx).await;
 }
 
@@ -663,7 +674,8 @@ async fn dispatch_call(
         Err(e) => {
             let _ = send_resp(
                 tx,
-                json!({"jsonrpc": "2.0", "id": id, "result": e.envelope()}),
+                json!({"jsonrpc": "2.0", "id": id,
+                    "result": with_result_type(e.envelope(), modern)}),
             );
             return;
         }
@@ -750,6 +762,7 @@ async fn dispatch_call(
                         &id,
                         &tool_name,
                         budget,
+                        modern,
                         &tx_task,
                     )
                     .await;
@@ -765,7 +778,7 @@ async fn dispatch_call(
         }
         if lock_needed && tool_name != "close" && browser.capture_quarantined() {
             let resp = json!({"jsonrpc": "2.0", "id": id,
-                "result": quarantine_envelope(&tool_name)});
+                "result": with_result_type(quarantine_envelope(&tool_name), modern)});
             commit_emit(&registry_task, &key_task, gen, resp, &tx_task).await;
             return;
         }
@@ -782,6 +795,7 @@ async fn dispatch_call(
                     &id,
                     &tool_name,
                     budget,
+                    modern,
                     &tx_task,
                 )
                 .await;
@@ -800,6 +814,7 @@ async fn dispatch_call(
                         &id,
                         &tool_name,
                         budget,
+                        modern,
                         &tx_task,
                     )
                     .await;
@@ -819,7 +834,7 @@ async fn dispatch_call(
                 Ok(Ok(f)) => Some(f),
                 Ok(Err(e)) => {
                     let resp = json!({"jsonrpc": "2.0", "id": id,
-                        "result": crate::tools::ToolErr::from(e).envelope()});
+                        "result": with_result_type(crate::tools::ToolErr::from(e).envelope(), modern)});
                     commit_emit(&registry_task, &key_task, gen, resp, &tx_task).await;
                     return;
                 }
@@ -831,6 +846,7 @@ async fn dispatch_call(
                         &id,
                         &tool_name,
                         budget,
+                        modern,
                         &tx_task,
                     )
                     .await;
@@ -853,14 +869,8 @@ async fn dispatch_call(
         });
         let outcome = tokio::time::timeout_at(deadline, work.handle()).await;
         let resp_opt = match outcome {
-            Ok(Ok(Ok(mut result))) => {
-                if modern {
-                    if let Some(obj) = result.as_object_mut() {
-                        obj.insert("resultType".to_string(), json!("complete"));
-                    }
-                }
-                Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
-            }
+            Ok(Ok(Ok(result))) => Some(json!({"jsonrpc": "2.0", "id": id,
+                    "result": with_result_type(result, modern)})),
             Ok(Ok(Err(_))) | Ok(Err(_)) => Some(panic_response(&id)),
             Err(_) => {
                 commit_budget(
@@ -870,6 +880,7 @@ async fn dispatch_call(
                     &id,
                     &tool_name,
                     budget,
+                    modern,
                     &tx_task,
                 )
                 .await;

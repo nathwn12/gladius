@@ -15,6 +15,12 @@
 //  3. skills extension advertised => skills/list result carries resultType "complete",
 //     ttlMs (number), cacheScope (string), and entries with uri + name.
 //  4. skills/get and resources/read answer for the first advertised skill uri.
+//  5. Modern only (requested protocol 2026-07-28): server/discover answers
+//     resultType "complete" with supportedVersions naming the requested
+//     protocol, and tools/list -- sent with per-request _meta, as a
+//     stateless modern client sends it -- carries resultType "complete",
+//     ttlMs (number) and cacheScope (string). Legacy runs (--protocol
+//     2025-06-18) keep the bare initialize + tools/list flow.
 // Exit: 0 conformant, 1 findings, 2 usage/transport failure.
 
 import { spawn } from 'node:child_process';
@@ -93,8 +99,10 @@ async function main() {
   const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
 
   try {
+    const requestedProtocol = opts.protocol || '2026-07-28';
+    const modern = requestedProtocol === '2026-07-28';
     const init = await rpc(child, state, 'initialize', {
-      protocolVersion: opts.protocol || '2026-07-28',
+      protocolVersion: requestedProtocol,
       capabilities: {},
       clientInfo: { name: 'mcp-conformance', version: '1.0.0' },
     });
@@ -108,7 +116,33 @@ async function main() {
 
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
 
-    const tools = await rpc(child, state, 'tools/list', {});
+    if (modern) {
+      const discover = await rpc(child, state, 'server/discover', {});
+      if (discover.error) {
+        note('discover-error', 'server/discover failed: ' + JSON.stringify(discover.error));
+      } else {
+        const d = discover.result || {};
+        if (d.resultType !== 'complete') note('discover-resulttype', 'server/discover resultType is ' + JSON.stringify(d.resultType) + ', expected "complete"');
+        if (!Array.isArray(d.supportedVersions) || !d.supportedVersions.includes(requestedProtocol)) {
+          note('discover-versions', 'server/discover supportedVersions ' + JSON.stringify(d.supportedVersions) + ' does not name ' + requestedProtocol);
+        }
+      }
+    }
+
+    const listParams = modern
+      ? { _meta: { 'io.modelcontextprotocol/protocolVersion': requestedProtocol } }
+      : {};
+    const tools = await rpc(child, state, 'tools/list', listParams);
+    if (modern) {
+      if (tools.error) {
+        note('tools-list-error', 'modern tools/list failed: ' + JSON.stringify(tools.error));
+      } else {
+        const r = tools.result || {};
+        if (r.resultType !== 'complete') note('tools-resulttype', 'tools/list resultType is ' + JSON.stringify(r.resultType) + ', expected "complete"');
+        if (typeof r.ttlMs !== 'number') note('tools-ttl', 'tools/list ttlMs is missing or not a number');
+        if (typeof r.cacheScope !== 'string') note('tools-cache', 'tools/list cacheScope is missing or not a string');
+      }
+    }
     const toolList = (tools.result && tools.result.tools) || [];
     for (const tool of toolList) {
       const schema = tool.inputSchema || {};
