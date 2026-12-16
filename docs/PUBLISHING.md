@@ -1,7 +1,7 @@
 # Publishing gladius-mcp
 
 Build and run the complete gate locally. GitHub Actions verifies the handoff and
-publishes those exact bytes through the existing `npm-release.yml` npm trusted publisher.
+publishes those exact bytes through the existing `release.yml` npm trusted publisher.
 It does not compile, repack, provision a browser or rerun the suite.
 
 npm IS the release: the built runtime ZIP ships inside the npm tarball under
@@ -75,7 +75,7 @@ read-only staging workflow verifies their receipt and produces the one-day
 the workflow artifact expires, but the uploaded blob objects may remain accessible.
 Never stage confidential material.
 
-Read the staging run's result and ID. Dispatch `npm-release.yml` on `main` with
+Read the staging run's result and ID. Dispatch `release.yml` on `main` with
 `product_tag=gladius` (an identity assertion only - it names no page), the exact
 `commit`, asserted `version`, `staging_run_id`, `receipt_sha256` and `dry_run=true`.
 Inputs are assertions, not build instructions. The publisher checks the staging
