@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const index = process.argv.indexOf("--file");
-const file = index < 0 ? fileURLToPath(new URL("../.github/workflows/npm-release.yml", import.meta.url)) : process.argv[index + 1];
+const file = index < 0 ? fileURLToPath(new URL("../.github/workflows/release.yml", import.meta.url)) : process.argv[index + 1];
 const text = readFileSync(file, "utf8");
 const here = dirname(fileURLToPath(import.meta.url));
 const readSibling = (rel) => readFileSync(join(here, rel), "utf8");

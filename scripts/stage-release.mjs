@@ -54,7 +54,7 @@ try {
     const payload = { ref: "main", inputs: { commit: r.commit, version: r.version, receipt_sha256: receiptSha256, blobs: JSON.stringify(blobs) } };
     gh(["api", `repos/${repo}/actions/workflows/stage-release.yml/dispatches`, "--input", "-"], JSON.stringify(payload));
     console.log(`Staging dispatched once. commit=${r.commit} version=${r.version} receipt_sha256=${receiptSha256}`);
-    console.log("Read its run ID and result before dispatching npm-release.yml; do not repeat this upload.");
+    console.log("Read its run ID and result before dispatching release.yml; do not repeat this upload.");
   }
 } catch (err) {
   console.error(`stage-release: ${err.message}`);

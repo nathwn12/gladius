@@ -24,7 +24,7 @@ jobs:
     # Merge gate: static checks only - everything here must be provable from
     # a clean checkout with no owned browser and no release build. The required
     # `test` job compiles the test targets; browser suites live in the advisory
-    # `env-suites` job. npm-release.yml runs no cargo test at all.
+    # `env-suites` job. release.yml runs no cargo test at all.
     steps:
       # Action majors were verified against the GitHub Releases API on 2026-10-17:
       # actions/checkout v7 (latest v7.0.1, published 2026-07-20) — the same

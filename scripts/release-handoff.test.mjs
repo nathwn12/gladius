@@ -86,7 +86,7 @@ test("staging refuses unsafe blob inputs before network access", () => {
 });
 
 test("publishing workflow never rebuilds, deletes history or forces a shared tag", () => {
-  const text = readFileSync(".github/workflows/npm-release.yml", "utf8");
+  const text = readFileSync(".github/workflows/release.yml", "utf8");
   assert.doesNotMatch(text, /cargo build|cargo test|release delete|git push|overwrite_files: true/);
   assert.match(text, /staging_run_id:/);
   assert.match(text, /receipt_sha256:/);
