@@ -991,7 +991,7 @@ impl Browser {
             .await?;
         let mut out = Vec::new();
         let mut cur = frame_id.to_string();
-        loop {
+        for _ in 0..=parents.len() {
             let parent = parents.get(&cur).cloned().unwrap_or_default();
             if parent.is_empty() {
                 break;
@@ -1108,7 +1108,7 @@ impl Browser {
         let mut levels = Vec::new();
         let (mut ax, mut ay) = (x, y);
         let mut cur = frame_id.to_string();
-        loop {
+        for _ in 0..=parents.len() {
             let parent = parents.get(&cur).cloned().unwrap_or_default();
             if parent.is_empty() {
                 break;
@@ -1958,9 +1958,16 @@ async fn send_raw_with_timeout(
     };
     {
         let mut sink = shared.sink.lock().await;
-        if let Err(e) = sink.send(Message::Text(text.into())).await {
-            shared.dead.store(true, Ordering::SeqCst);
-            return Err(engine_dead_transport(shared, &format!("ws send: {e}")));
+        match tokio::time::timeout(timeout, sink.send(Message::Text(text.into()))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                shared.dead.store(true, Ordering::SeqCst);
+                return Err(engine_dead_transport(shared, &format!("ws send: {e}")));
+            }
+            Err(_) => {
+                shared.dead.store(true, Ordering::SeqCst);
+                return Err(engine_dead_transport(shared, "ws send: timed out"));
+            }
         }
     }
     match tokio::time::timeout(timeout, rx).await {
@@ -2633,7 +2640,8 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
         let text = match msg {
             Ok(Message::Text(t)) => t.to_string(),
             Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
-            _ => continue,
+            Ok(_) => continue,
+            Err(_) => break,
         };
         let v: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
@@ -2779,8 +2787,16 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             let (tx, _rx) = oneshot::channel();
             shared.pending.lock().unwrap().insert(hid, tx);
             let mut sink = shared.sink.lock().await;
-            if sink.send(Message::Text(text.into())).await.is_err() {
-                shared.pending.lock().unwrap().remove(&hid);
+            match tokio::time::timeout(
+                Duration::from_secs(30),
+                sink.send(Message::Text(text.into())),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                _ => {
+                    shared.pending.lock().unwrap().remove(&hid);
+                }
             }
         }
     }
@@ -3032,6 +3048,7 @@ async fn launch_owned_chromium_once() -> Result<Inner, String> {
         std_cmd.creation_flags(0x08000000);
     }
     let spawned = Command::from(std_cmd)
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("spawn chromium: {e}"))?;
     let mut guard = ChildGuard {

@@ -228,9 +228,12 @@ fn abort_after_critical(handle: JoinHandle<()>, critical: Arc<Mutex<()>>) {
                 drop(guard);
             }
             Err(_) => {
-                eprintln!(
-                    "[gladius] warn: cancelled call still inside its critical section after \
-                     {CANCEL_GRACE:?}; aborting anyway (the page may need a reload)"
+                crate::log::warn(
+                    "gladius::mcp",
+                    format_args!(
+                        "cancelled call still inside its critical section after \
+                         {CANCEL_GRACE:?}; aborting anyway (the page may need a reload)"
+                    ),
                 );
                 handle.abort();
             }
@@ -403,9 +406,17 @@ pub async fn serve() -> Result<(), String> {
             let mut s = v.to_string();
             s.push('\n');
             if out.write_all(s.as_bytes()).await.is_err() {
+                crate::log::warn(
+                    "gladius::mcp",
+                    format_args!("stdout write failed; ending serve loop"),
+                );
                 break;
             }
             if out.flush().await.is_err() {
+                crate::log::warn(
+                    "gladius::mcp",
+                    format_args!("stdout flush failed; ending serve loop"),
+                );
                 break;
             }
         }
@@ -414,6 +425,7 @@ pub async fn serve() -> Result<(), String> {
 
     let mut reader = BufReader::new(tokio::io::stdin());
     loop {
+        // stdin await bounded only by client EOF/close; writer exit wakes the loop.
         let next: FrameRead = tokio::select! {
             biased;
             _ = &mut writer_done_rx => {
@@ -424,8 +436,15 @@ pub async fn serve() -> Result<(), String> {
             }
         };
         let line = match next {
-            FrameRead::Eof => break,
+            FrameRead::Eof => {
+                crate::log::info("gladius::mcp", format_args!("stdin EOF; shutting down"));
+                break;
+            }
             FrameRead::NotUtf8 => {
+                crate::log::debug(
+                    "gladius::mcp",
+                    format_args!("non-UTF-8 frame discarded"),
+                );
                 if send_resp(
                     &tx,
                     json!({"jsonrpc": "2.0", "id": null,
@@ -445,6 +464,10 @@ pub async fn serve() -> Result<(), String> {
         let req: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
+                crate::log::debug(
+                    "gladius::mcp",
+                    format_args!("unparseable JSON frame discarded"),
+                );
                 if send_resp(
                     &tx,
                     json!({"jsonrpc": "2.0", "id": null,
@@ -554,7 +577,7 @@ pub async fn serve() -> Result<(), String> {
     }
     drop(tx);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer_handle).await;
-    let _ = browser.close().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), browser.close()).await;
     Ok(())
 }
 

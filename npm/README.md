@@ -51,7 +51,7 @@ npx resolves the published latest by default. Pin an exact version only after ch
 
 ## Tools
 
-Fourteen tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.rs`: navigate, snapshot, click, type, screenshot and assert layout. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
+Fourteen tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.rs`: navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot and close. Each tool returns a versioned schema with typed error codes; layout checks report measured boxes and deterministic captures carry a content checksum. Every argument, option and typed error is in the [Guide](https://github.com/nathwn12/gladius/blob/main/docs/GUIDE.md).
 
 ## Compatibility
 

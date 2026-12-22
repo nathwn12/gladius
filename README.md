@@ -57,7 +57,14 @@ Or write the raw `mcp.servers` entry yourself:
 
 The config file is `%USERPROFILE%\.config\opencode\opencode.jsonc` on Windows and `~/.config/opencode/opencode.jsonc` on macOS/Linux. Config values accept `{env:USERPROFILE}` / `{env:HOME}` expansion; that is config syntax, not shell syntax.
 
-Verify after a restart: `opencode mcp list` shows `gladius`, and `npx -y gladius-mcp --doctor` prints the manifest and cache paths and exits 0 without downloading. npm is the release: the first tool call provisions the bundled runtime and the browser from Google, both sha256-verified. Global *npm installs* are refused by `preinstall`; `--global` above configures OpenCode. Pin an exact version only after checking that its published tarball carries `bin/gladius-v<version>-windows-x86_64.zip` - npm versions are immutable.
+Verify after a restart:
+
+```sh
+opencode mcp list
+npx -y gladius-mcp --doctor
+```
+
+`opencode mcp list` shows `gladius`, and `--doctor` prints the manifest and cache paths and exits 0 without downloading. npm is the release: the first tool call provisions the bundled runtime and the browser from Google, both sha256-verified. Global *npm installs* are refused by `preinstall`; `--global` above configures OpenCode. Pin an exact version only after checking that its published tarball carries `bin/gladius-v<version>-windows-x86_64.zip` - npm versions are immutable.
 
 ## Use it
 
@@ -96,7 +103,7 @@ Every argument, option and typed error: [docs/GUIDE.md](docs/GUIDE.md).
 
 ## Compatibility
 
-Dual-era MCP. Modern clients use protocol version 2026-07-28 (per-request `_meta` or `server/discover`), get `resultType` on results, deterministic `tools/list` order with `ttlMs` and `cacheScope`, and snapshot results carrying `structuredContent` alongside the text content block. Legacy clients keep working through `initialize` at 2025-11-25 and 2025-06-18. An unsupported version in modern per-request `_meta` is refused with JSON-RPC `-32022` naming the supported and requested versions. `initialize` does not refuse on version alone: an unsupported or modern `protocolVersion` negotiates down to a supported legacy version (2025-11-25). The server advertises no resources, prompts, logging, elicitation, sampling, or roots capability; logs go to stderr.
+Dual-era MCP. Modern clients use protocol version 2026-07-28 (per-request `_meta` or `server/discover`), get `resultType` on results, deterministic `tools/list` order with `ttlMs` and `cacheScope`, and snapshot results carrying `structuredContent` alongside the text content block. Legacy clients keep working through `initialize` at 2025-11-25 and 2025-06-18. An unsupported version in modern per-request `_meta` is refused with JSON-RPC `-32022` naming the supported and requested versions. `initialize` does not refuse on version alone: an unsupported or modern `protocolVersion` negotiates down to a supported legacy version (2025-11-25). The server advertises no resources, prompts, logging, elicitation, sampling, or roots capability; diagnostics go to stderr as timestamped `LEVEL target message` lines, and tool input schemas reject empty required strings and out-of-range numbers (see `CHANGELOG.md` `[Unreleased]`).
 
 Headless only: Gladius Flash never opens a visible window. To watch a real browser, start your own and attach with `GLADIUS_CDP_URL`.
 

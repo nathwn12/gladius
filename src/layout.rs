@@ -925,7 +925,7 @@ async fn compute_overlaps(
     for i in 0..rects.len() {
         for j in (i + 1)..rects.len() {
             pairs += 1;
-            if pairs % OVERLAP_YIELD_EVERY == 0 {
+            if pairs.is_multiple_of(OVERLAP_YIELD_EVERY) {
                 if std::time::Instant::now() >= deadline {
                     return Err(ToolErr::typed(
                         format!("layout: overlap computation exceeded budget of {} ms ({} pairs, {} elements); raise _budgetMs or reduce scope", budget_ms, pairs, rects.len()),

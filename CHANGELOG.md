@@ -4,7 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.10.1] - 2026-12-22
+
+### Changed
+
+- Stderr structured-log format: daemon diagnostics on stderr now use timestamped `LEVEL target message` lines (`ERROR`/`WARN`/`INFO`/`DEBUG`, one line per event) instead of the previous `[gladius] ...` lines; stdout still carries JSON-RPC alone in serve mode. Observed in the uncommitted `swarm/gladius` working tree on 2026-12-22 (`src/main.rs` new `log` module emitting `"{stamp} {LEVEL} {target} {message}"` to stderr, and `crate::log::*` call sites in `src/mcp.rs` replacing `eprintln!`); no commit in `v0.10.0..HEAD` (`3e385f1`..`e4bed2a`, 11 commits checked) carries this yet, so confirm the commit hash and final wording when core lands before flipping this section.
+- Tool input-schema tightening: `src/tools.rs` input schemas in the uncommitted `swarm/gladius` working tree add `minLength: 1` (for example `navigate.url`, `click`/`type` `element`, `screenshot.path`) and `maximum` bounds (for example screenshot `clip` `x`/`y` up to 1000000 and `width`/`height` up to 16384, `wait_for` `ms` up to 15000 and `idleMs` up to 5000, `console`/`network` `limit` up to 200/500); calls outside the new bounds may now be rejected at schema validation. Same provenance as above: working-tree evidence only, no commit in `v0.10.0..HEAD` (`3e385f1`..`e4bed2a`) carries this yet, so confirm the commit hash and the shipped bounds when core lands.
+- Release pipeline: `release.yml` restored for npm trusted publishing, and npm publish split into a solo npm-release action (`e4bed2a` `ci: restore release.yml for npm trusted publishing (#96)`, `84f7b8d` `ci: split npm publish into solo npm-release action`). Release-lane only; no server behaviour change is claimed.
+- Code comments purged across the tree (`05a0994` `chore(comments): purge code comments (#91)`). No behaviour change claimed.
+- Dead selftest helper and a stale comment removed (`3e385f1` `chore: remove dead selftest helper and stale comment`); the selftest subcommand was already feature-gated out of the release binary (see `[0.10.0]`).
+
+### Fixed
+
+- Uniform `resultType` on modern results, with real modern conformance probes (`7b33763` `fix(mcp): uniform resultType on modern results and real modern conformance probes`).
+- Tiny-budget layout overlap abort is now speed-independent (`1d86877` `fix(layout): make tiny-budget overlap abort speed-independent`).
+
+### Documentation
+
+- README gained Development and License sections (`e1c06cf` `docs(gladius): add Development and License sections to README (#90)`); security policy added (`48934bf` `docs: add security policy`, `SECURITY.md`).
+- npm README tool list now names all fourteen tools instead of showing six names for a fourteen-tool count.
 
 ## [0.10.0] - 2026-12-11
 

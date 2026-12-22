@@ -8,8 +8,8 @@ pub(crate) const TOOL_COUNT: usize = 14;
 pub fn list() -> Value {
     let mut listed = json!({"tools": [
         {"name": "navigate", "title": "Navigate",
-         "description": "Navigate the active page to a URL.",
-         "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri"}}, "required": ["url"], "additionalProperties": false},
+         "description": "Navigate the active page to a URL in the browser (rendered page; use fetch_text for a plain no-browser HTTP fetch).",
+         "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri", "minLength": 1}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "warning": {"type": "string"}},
             "required": ["url", "title"], "additionalProperties": false},
@@ -39,10 +39,10 @@ pub fn list() -> Value {
         {"name": "screenshot", "title": "Screenshot",
          "description": "Capture the active page to a file by default and return path, bytes and checksum (add inline true for image data; fmt, quality, max_px and scale bound the payload; deterministic fixes viewport, motion and animation state; element or clip captures one bounded page-coordinate region via CDP clip).",
          "inputSchema": {"type": "object", "properties": {
-             "fullPage": {"type": "boolean"}, "path": {"type": "string"}, "inline": {"type": "boolean"}, "fmt": {"type": "string", "enum": ["png", "jpeg"]}, "quality": {"type": "integer", "minimum": 0, "maximum": 100, "description": "jpeg only; ignored for png"}, "max_px": {"type": "integer", "minimum": 1, "description": "caps the longest edge in pixels, not the total pixel count"}, "scale": {"type": "number", "exclusiveMinimum": 0},
+             "fullPage": {"type": "boolean"}, "path": {"type": "string", "minLength": 1, "description": "absolute path for the saved image"}, "inline": {"type": "boolean"}, "fmt": {"type": "string", "enum": ["png", "jpeg"]}, "quality": {"type": "integer", "minimum": 0, "maximum": 100, "description": "jpeg only; ignored for png"}, "max_px": {"type": "integer", "minimum": 1, "description": "caps the longest edge in pixels, not the total pixel count"}, "scale": {"type": "number", "exclusiveMinimum": 0},
              "deterministic": {"type": "boolean"},
              "element": {"type": "string", "description": "CSS selector or AX ref @eN; captures that element (main frame only, mutually exclusive with clip and fullPage)"},
-             "clip": {"type": "object", "description": "page-coordinate region {x,y,width,height} in CSS px; mutually exclusive with element and fullPage", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}, "width": {"type": "number", "exclusiveMinimum": 0}, "height": {"type": "number", "exclusiveMinimum": 0}}, "required": ["x", "y", "width", "height"], "additionalProperties": false},
+             "clip": {"type": "object", "description": "page-coordinate region {x,y,width,height} in CSS px; mutually exclusive with element and fullPage", "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1000000}, "y": {"type": "number", "minimum": 0, "maximum": 1000000}, "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 16384}, "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 16384}}, "required": ["x", "y", "width", "height"], "additionalProperties": false},
              "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -59,8 +59,8 @@ pub fn list() -> Value {
             "required": ["mimeType", "bytes"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "click", "title": "Click",
-         "description": "Click an element by CSS selector or AX ref (@eN from snapshot); use evaluate for script-level hover before interacting.",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState} read after the click; no re-snapshot"}}, "required": ["element"], "additionalProperties": false},
+         "description": "Click an element by CSS selector or AX ref (@eN from snapshot) as a trusted interaction; use evaluate only for script-level hover or page-effect prerequisites.",
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string", "minLength": 1}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState} read after the click; no re-snapshot"}}, "required": ["element"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "confirm": {"type": "object"}},
             "required": ["ok"], "additionalProperties": false},
@@ -68,7 +68,7 @@ pub fn list() -> Value {
         {"name": "type", "title": "Type",
          "description": "Type text into an element by CSS selector or AX ref (@eN from snapshot) and press Enter when submit is true.",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "frame": {"type": "string"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState,valueLength} read after typing; no re-snapshot"}},
+             "element": {"type": "string", "minLength": 1}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "frame": {"type": "string"}, "confirm": {"type": "boolean", "description": "when true, add a compact confirm {url,title,readyState,valueLength} read after typing; no re-snapshot"}},
              "required": ["element", "text"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "valueLength": {"type": "integer", "minimum": 0}, "note": {"type": "string"}, "confirm": {"type": "object"}},
@@ -84,8 +84,8 @@ pub fn list() -> Value {
         {"name": "wait_for", "title": "Wait For",
          "description": "Wait for a selector, text, JS expression, delay, or network idle (max 15s); ref/selector with condition waits for visible, hidden, gone, enabled or disabled (default visible).",
          "inputSchema": {"type": "object", "properties": {
-             "selector": {"type": "string"}, "text": {"type": "string"}, "ms": {"type": "integer"},
-             "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer"}, "expression": {"type": "string"},
+             "selector": {"type": "string"}, "text": {"type": "string"}, "ms": {"type": "integer", "minimum": 0, "maximum": 15000, "description": "wait budget or plain delay in ms (default 5000 when a condition is given, clamped to 15000)"},
+             "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer", "minimum": 0, "maximum": 5000, "description": "quiet window for networkIdle in ms (default 500)"}, "expression": {"type": "string"},
              "ref": {"type": "string", "description": "AX ref @eN from snapshot; an unknown or stale ref is a typed stale_ref, never a silent success"},
              "condition": {"type": "string", "enum": ["visible", "hidden", "gone", "enabled", "disabled"], "description": "applies to ref or selector"}},
              "minProperties": 1, "additionalProperties": false},
@@ -95,7 +95,7 @@ pub fn list() -> Value {
         {"name": "targets", "title": "Targets",
          "description": "List CDP targets and the frame tree with frameIds for scoping, or select a page target by id.",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["list", "select"]}, "target": {"type": "string"}},
+             "action": {"type": "string", "enum": ["list", "select"], "default": "list"}, "target": {"type": "string", "description": "CDP targetId from action list; required for action select"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"targets": {"type": "array"}, "frames": {"type": "array"},
@@ -106,7 +106,7 @@ pub fn list() -> Value {
         {"name": "network", "title": "Network",
          "description": "Get, drain, or clear captured network entries since Network was enabled (ring cap 500, substring url filter, limit default 100).",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "filter": {"type": "string"}, "limit": {"type": "integer"}},
+             "action": {"type": "string", "enum": ["get", "drain", "clear"], "default": "get"}, "filter": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "max entries to return (default 100; ring cap 500)"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"entries": {"type": "array"}, "count": {"type": "integer"},
@@ -116,7 +116,7 @@ pub fn list() -> Value {
         {"name": "console", "title": "Console",
          "description": "Get, drain, or clear buffered console messages and uncaught exceptions (ring cap 200, limit default 100).",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "limit": {"type": "integer"}},
+             "action": {"type": "string", "enum": ["get", "drain", "clear"], "default": "get"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "max messages to return (default 100; ring cap 200)"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"messages": {"type": "array"}, "count": {"type": "integer"},
@@ -124,8 +124,8 @@ pub fn list() -> Value {
             "required": ["cap"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}},
         {"name": "fetch_text", "title": "Fetch Text",
-         "description": "Fetch a URL over plain HTTP with no browser and return the stripped text.",
-         "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": false},
+         "description": "Fetch a URL over plain HTTP with no browser and return the stripped text (http/https only, at most 5 redirects, 15s timeout; use navigate plus snapshot for rendered or JS-driven pages).",
+         "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri", "minLength": 1}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"text": {"type": "string"}, "url": {"type": "string"}, "chars": {"type": "integer"}},
             "required": ["text", "url", "chars"], "additionalProperties": false},
@@ -162,7 +162,7 @@ pub fn list() -> Value {
                   "inViewport": {"type": "boolean"}},
                   "additionalProperties": false},
               "screenshotOnFail": {"type": "boolean"},
-              "screenshotPath": {"type": "string"},
+              "screenshotPath": {"type": "string", "description": "absolute path for the failure screenshot; requires screenshotOnFail:true"},
               "deterministic": {"type": "boolean"}},
               "additionalProperties": false},
           "outputSchema": {"type": "object",
@@ -172,11 +172,11 @@ pub fn list() -> Value {
              "required": ["pass", "checks", "targets"], "additionalProperties": false},
           "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
         tools.insert(at + 1, json!({"name": "layout", "title": "Layout",
-          "description": "Measure boxes, computed visibility, overflow and overlapping pairs for refs or selectors without capturing pixels.",
+          "description": "Measure boxes, computed visibility, overflow and overlapping pairs for refs or selectors without capturing pixels or pass/fail verdicts (use assert_layout for checks).",
           "inputSchema": {"type": "object", "properties": {
               "ref": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
               "selector": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
-              "includeOverlaps": {"type": "boolean"}},
+              "includeOverlaps": {"type": "boolean", "default": true}},
               "additionalProperties": false},
           "outputSchema": {"type": "object",
              "properties": {"elements": {"type": "array"}, "overlaps": {"type": "array"},
@@ -559,6 +559,13 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                 )
                 .envelope(),
             };
+            if url.trim().is_empty() {
+                return ToolErr::typed(
+                    "navigate: 'url' must be a non-empty string".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "navigate", "arg": "url"}),
+                )
+                .envelope();
+            }
             tool_navigate(browser, &url).await
         }
         "snapshot" => {
@@ -584,31 +591,13 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                     }
                 },
             };
-            let filter_arg = match args.get("filter") {
-                None => None,
-                Some(v) => match v.as_str() {
-                    Some(s) => Some(s.to_string()),
-                    None => {
-                        return ToolErr::typed(
-                            "snapshot: 'filter' must be a string".to_string(),
-                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "filter"}),
-                        )
-                        .envelope()
-                    }
-                },
+            let filter_arg = match str_arg(args, "snapshot", "filter") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
             };
-            let role_arg = match args.get("role") {
-                None => None,
-                Some(v) => match v.as_str() {
-                    Some(s) => Some(s.to_string()),
-                    None => {
-                        return ToolErr::typed(
-                            "snapshot: 'role' must be a string".to_string(),
-                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "role"}),
-                        )
-                        .envelope()
-                    }
-                },
+            let role_arg = match str_arg(args, "snapshot", "role") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
             };
             let mode_arg = match str_arg(args, "snapshot", "mode") {
                 Ok(v) => v,
@@ -777,6 +766,13 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                     )
                     .envelope(),
                 };
+            if el.trim().is_empty() {
+                return ToolErr::typed(
+                    "click: 'element' must be a non-empty string".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "element"}),
+                )
+                .envelope();
+            }
             let frame = match str_arg(args, "click", "frame") {
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
@@ -785,18 +781,9 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
             };
-            let confirm = match args.get("confirm") {
-                None => false,
-                Some(v) => match v.as_bool() {
-                    Some(b) => b,
-                    None => {
-                        return ToolErr::typed(
-                            "click: 'confirm' must be a boolean".to_string(),
-                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "confirm"}),
-                        )
-                        .envelope()
-                    }
-                },
+            let confirm = match bool_arg(args, "click", "confirm") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
             };
             tool_click(browser, &el, frame.as_deref(), hover_first, confirm).await
         }
@@ -816,6 +803,13 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                     )
                     .envelope(),
                 };
+            if el.trim().is_empty() {
+                return ToolErr::typed(
+                    "type: 'element' must be a non-empty string".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "type", "arg": "element"}),
+                )
+                .envelope();
+            }
             let submit = match bool_arg(args, "type", "submit") {
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
@@ -824,18 +818,9 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
             };
-            let confirm = match args.get("confirm") {
-                None => false,
-                Some(v) => match v.as_bool() {
-                    Some(b) => b,
-                    None => {
-                        return ToolErr::typed(
-                            "type: 'confirm' must be a boolean".to_string(),
-                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "type", "arg": "confirm"}),
-                        )
-                        .envelope()
-                    }
-                },
+            let confirm = match bool_arg(args, "type", "confirm") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
             };
             tool_type(browser, &el, &text, submit, frame.as_deref(), confirm).await
         }
@@ -927,12 +912,15 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
             if let Err(e) = check_unknown("console", args, &["action", "limit"]) {
                 return e.envelope();
             }
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("get")
-                .to_string();
-            let limit = args.get("limit").and_then(|v| v.as_i64());
+            let action_owned = match str_arg(args, "console", "action") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let action = action_owned.as_deref().unwrap_or("get").to_string();
+            let limit = match int_arg(args, "console", "limit") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_console(browser, &action, limit).await
         }
         "fetch_text" => {
@@ -947,6 +935,13 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
                 )
                 .envelope(),
             };
+            if url.trim().is_empty() {
+                return ToolErr::typed(
+                    "fetch_text: 'url' must be a non-empty string".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "fetch_text", "arg": "url"}),
+                )
+                .envelope();
+            }
             match fetch_text(&url).await {
                 Ok(t) => {
                     let chars = t.chars().count() as i64;
@@ -969,31 +964,34 @@ pub async fn call_modern(name: &str, args: &Value, browser: &Browser, modern: bo
             if let Err(e) = check_unknown("targets", args, &["action", "target"]) {
                 return e.envelope();
             }
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("list")
-                .to_string();
-            let target = args
-                .get("target")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let action_owned = match str_arg(args, "targets", "action") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let action = action_owned.as_deref().unwrap_or("list").to_string();
+            let target = match str_arg(args, "targets", "target") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_targets(browser, &action, target.as_deref()).await
         }
         "network" => {
             if let Err(e) = check_unknown("network", args, &["action", "filter", "limit"]) {
                 return e.envelope();
             }
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("get")
-                .to_string();
-            let filter = args
-                .get("filter")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let limit = args.get("limit").and_then(|v| v.as_i64());
+            let action_owned = match str_arg(args, "network", "action") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let action = action_owned.as_deref().unwrap_or("get").to_string();
+            let filter = match str_arg(args, "network", "filter") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
+            let limit = match int_arg(args, "network", "limit") {
+                Ok(v) => v,
+                Err(e) => return e.envelope(),
+            };
             tool_network(browser, &action, filter.as_deref(), limit).await
         }
         other => {
@@ -1969,7 +1967,7 @@ async fn sens_by_ref(
             )
         });
         let got = futures_util::future::join_all(futs).await;
-        for ((r, _), res) in chunk.iter().zip(got.into_iter()) {
+        for ((r, _), res) in chunk.iter().zip(got) {
             let Some(node) = res.ok().and_then(|v| v.get("node").cloned()) else {
                 continue;
             };
@@ -2383,7 +2381,7 @@ async fn tool_snapshot_ax_inner(
     let mut items: Vec<Value> = Vec::new();
     let mut object_ids: Vec<String> = Vec::new();
     let mut n_ok: usize = 0;
-    for (cand, got) in cands.iter().zip(resolved.into_iter()) {
+    for (cand, got) in cands.iter().zip(resolved) {
         let oid = got.ok().and_then(|v| {
             v.get("object")
                 .and_then(|o| o.get("objectId"))
@@ -2402,7 +2400,7 @@ async fn tool_snapshot_ax_inner(
     let enrich_vals: Vec<Value> = enrich_objects(browser, &object_ids).await;
     let enrich_map: serde_json::Map<String, Value> = items
         .iter()
-        .zip(enrich_vals.into_iter())
+        .zip(enrich_vals)
         .filter_map(|(it, v)| {
             let r = it.get("ref").and_then(|x| x.as_str())?.to_string();
             Some((r, v))
@@ -2856,15 +2854,10 @@ async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, To
         ],
     )?;
     let specs = layout_specs(browser, "assert_layout", args).await?;
-    let on_fail = args
-        .get("screenshotOnFail")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let deterministic = args
-        .get("deterministic")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let shot_path = args.get("screenshotPath").and_then(|v| v.as_str());
+    let on_fail = bool_arg(args, "assert_layout", "screenshotOnFail")?;
+    let deterministic = bool_arg(args, "assert_layout", "deterministic")?;
+    let shot_path_owned = str_arg(args, "assert_layout", "screenshotPath")?;
+    let shot_path = shot_path_owned.as_deref();
     if let Some(p) = shot_path {
         if !std::path::Path::new(p).is_absolute() {
             return Err(ToolErr::typed(
@@ -2894,10 +2887,10 @@ async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, To
 async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown("layout", args, &["ref", "selector", "includeOverlaps"])?;
     let specs = layout_specs(browser, "layout", args).await?;
-    let overlaps = args
-        .get("includeOverlaps")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let overlaps = match bool_arg(args, "layout", "includeOverlaps")? {
+        v if args.get("includeOverlaps").is_some() => v,
+        _ => true,
+    };
     crate::layout::layout(browser, &specs, overlaps)
         .await
         .map(|v| ok_text(v.to_string()))
