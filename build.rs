@@ -16,8 +16,6 @@ fn main() {
     println!("cargo:rustc-env=GLADIUS_GIT_DIRTY={}", u8::from(dirty));
 }
 
-/// Run `git` in the package root; `None` when git is absent or the command
-/// failed, so a git-less build still succeeds with `unknown`.
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)

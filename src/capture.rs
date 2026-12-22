@@ -530,9 +530,18 @@ fn take_dropped_clear() -> bool {
         }
         REMAINING.store(want, Ordering::SeqCst);
     }
-    REMAINING
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok()
+    loop {
+        let cur = REMAINING.load(Ordering::SeqCst);
+        let Some(new) = cur.checked_sub(1) else {
+            return false;
+        };
+        if REMAINING
+            .compare_exchange_weak(cur, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return true;
+        }
+    }
 }
 
 fn restore_probe_js_for(pre_frozen: bool) -> String {
@@ -562,7 +571,12 @@ async fn confirm_restored(
     let expr = restore_probe_js_for(expect_style_present);
     let deadline = std::time::Instant::now() + RESTORE_CONFIRM_CAP;
     loop {
-        if let Ok(v) = browser.eval(&expr).await {
+        if let Ok(Ok(v)) = tokio::time::timeout(
+            deadline.saturating_duration_since(std::time::Instant::now()),
+            browser.eval(&expr),
+        )
+        .await
+        {
             let a = v.as_array().cloned().unwrap_or_default();
             let num = |i: usize| a.get(i).and_then(|x| x.as_f64());
             let style_gone = a.get(3).and_then(|x| x.as_bool()) == Some(true);
