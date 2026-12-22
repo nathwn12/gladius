@@ -441,10 +441,7 @@ pub async fn serve() -> Result<(), String> {
                 break;
             }
             FrameRead::NotUtf8 => {
-                crate::log::debug(
-                    "gladius::mcp",
-                    format_args!("non-UTF-8 frame discarded"),
-                );
+                crate::log::debug("gladius::mcp", format_args!("non-UTF-8 frame discarded"));
                 if send_resp(
                     &tx,
                     json!({"jsonrpc": "2.0", "id": null,

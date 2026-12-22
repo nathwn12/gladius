@@ -174,7 +174,9 @@ async fn run() -> i32 {
         Some("selftest") => {
             log::error(
                 "gladius::main",
-                format_args!("selftest is not built into this binary; rebuild with --features selftest"),
+                format_args!(
+                    "selftest is not built into this binary; rebuild with --features selftest"
+                ),
             );
             2
         }
@@ -193,7 +195,9 @@ async fn run() -> i32 {
         Some(other) => {
             log::error(
                 "gladius::main",
-                format_args!("usage: gladius [mcp|selftest|--version]; unknown subcommand: {other}"),
+                format_args!(
+                    "usage: gladius [mcp|selftest|--version]; unknown subcommand: {other}"
+                ),
             );
             2
         }
