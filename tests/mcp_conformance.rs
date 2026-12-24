@@ -1,7 +1,3 @@
-//! G1 protocol-truth conformance: strict JSON-RPC + version matrix.
-//! Spawns the `gladius mcp` binary over stdio. No Chromium needed:
-//! only handshake methods, tools/list, and tools/call close are used.
-
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -27,7 +23,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x08000000);
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
@@ -59,8 +55,6 @@ impl Client {
         self.stdin.flush().expect("flush stdin");
     }
 
-    /// Raw byte frame, for frames that are not valid UTF-8 (`send_line` cannot
-    /// carry them).
     fn send_bytes(&mut self, bytes: &[u8]) {
         self.stdin.write_all(bytes).expect("write stdin bytes");
         self.stdin.write_all(b"\n").expect("write stdin newline");
@@ -310,8 +304,6 @@ fn unknown_methods_rejected() {
     }
 }
 
-/// No resources capability is advertised, so resources and skills
-/// methods are unknown methods (-32601).
 #[test]
 fn resources_not_advertised() {
     let mut c = Client::spawn();

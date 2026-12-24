@@ -1,10 +1,3 @@
-//! Hard-kill reaping (G-4) on the owned Chromium engine: when the MCP server
-//! process dies hard (`TerminateProcess`, no `Drop`/`kill_tree`), the OS job
-//! object must reap the browser tree. The owned launch owns one fresh private
-//! profile dir (`%TEMP%/gladius-<pid>-*`); graceful exit sweeps it, and a
-//! later launch sweeps a hard-killed server's stale dir. Only processes
-//! spawned by this test are ever killed.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -44,7 +37,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -56,7 +49,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -114,9 +107,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// Profile dirs owned by one gladius pid: `%TEMP%/gladius-<pid>-*`.
-/// The owned Chromium launch creates exactly one per instance; graceful
-/// close sweeps it.
 fn profile_dirs(owner_pid: u32) -> Vec<std::path::PathBuf> {
     let prefix = format!("gladius-{owner_pid}-");
     std::fs::read_dir(std::env::temp_dir())
@@ -161,10 +151,6 @@ fn engine_parentage() -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// True while a process with this pid exists. Read-only: opens the process
-/// with query-limited access and reads its exit code, killing nothing.
-/// A spawn-per-probe WMI query returned false negatives under load here, so
-/// the native API is the oracle for process liveness in this fixture.
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
     use std::ffi::c_void;
@@ -193,7 +179,6 @@ fn process_alive(_pid: u32) -> bool {
     true
 }
 
-/// EOF the server and require a clean exit (proves no hang, no orphan hold).
 fn shutdown(c: Client) {
     drop(c.stdin);
     let mut child = c.child;
@@ -312,14 +297,10 @@ fn hard_kill_reaps_owned_browser_tree_and_sweeps_stale_profile() {
     );
 }
 
-/// The owned-launch record for one gladius pid: `%TEMP%/gladius-<pid>.json`.
 fn pid_record(owner_pid: u32) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("gladius-{owner_pid}.json"))
 }
 
-/// Plant an owned-launch record for an owner pid that is provably dead
-/// (`u32::MAX` is not a pid any process can have, so `OpenProcess` refuses it
-/// with `ERROR_INVALID_PARAMETER` and `owner_alive` answers dead).
 fn plant_record_at(temp: &std::path::Path, owner: u32, body: Value) -> std::path::PathBuf {
     let p = temp.join(format!("gladius-{owner}.json"));
     std::fs::write(&p, body.to_string()).expect("plant owned-launch record");
@@ -336,17 +317,12 @@ fn planted_victim(temp: &std::path::Path, tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// A private temp root for one test: the server sweeps `std::env::temp_dir()`,
-/// so pointing `TEMP`/`TMP` at a dir of this test's own keeps its planted
-/// records invisible to every other test in this binary (and theirs invisible
-/// to it) - the sweeps cannot reap each other's fixtures.
 fn private_temp(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("gladius-fix-a-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create private temp root");
     dir
 }
 
-/// Kill one process tree (only ever a pid this test observed as its own).
 fn kill_tree(pid: u32) {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -361,9 +337,6 @@ fn kill_tree(pid: u32) {
     let _ = cmd.spawn().and_then(|mut c| c.wait());
 }
 
-/// Parent process id from a native process snapshot. Read-only: this is how
-/// the fixture proves the engine in the record is its own disposable child
-/// before it hard-kills the server or cleans up a survivor.
 #[cfg(windows)]
 fn parent_pid(pid: u32) -> Option<u32> {
     use std::ffi::c_void;
@@ -414,10 +387,6 @@ fn parent_pid(_pid: u32) -> Option<u32> {
     None
 }
 
-/// S2.2: the job object is the primary reaper, but the launch path where job
-/// assignment FAILED has no cover at all. `GLADIUS_TEST_NO_JOB=1` reproduces
-/// that path honestly (no job is armed), so a hard-killed server leaves a
-/// live browser holding its profile - and only the pid file can reap it.
 #[test]
 fn pid_file_reaps_a_jobless_orphan() {
     let mut a = Client::spawn_with_env(&[("GLADIUS_TEST_NO_JOB", "1")]);
@@ -518,8 +487,6 @@ fn pid_file_reaps_a_jobless_orphan() {
     );
 }
 
-/// Spawn a server whose temp root is `temp` and drive one owned launch, which
-/// is what runs the kill-then-sweep over that root's records.
 fn launch_once_in(temp: &std::path::Path) -> Client {
     let t = temp.to_string_lossy().into_owned();
     let mut c = Client::spawn_with_env(&[("TEMP", &t), ("TMP", &t)]);
@@ -529,10 +496,6 @@ fn launch_once_in(temp: &std::path::Path) -> Client {
     c
 }
 
-/// S2.2: a record may only authorise deleting a profile gladius itself
-/// creates (`%TEMP%/gladius-<pid>-<millis>-<n>`). A record naming any other
-/// path - a hand-written one, a corrupted one, one from another tool - must
-/// delete nothing at all, even with a provably dead owner and engine pid.
 #[test]
 fn pid_record_outside_the_profile_root_deletes_nothing() {
     let temp = private_temp("outside-root");
@@ -572,10 +535,6 @@ fn pid_record_outside_the_profile_root_deletes_nothing() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
-/// S2.2: a record whose profile dir is already gone has no authority left and
-/// nothing to delete, so the record itself goes - and nothing else is touched.
-/// (This is the behaviour the old dir-first sweep had; it must survive the
-/// path constraint.)
 #[test]
 fn pid_record_with_a_vanished_profile_drops_only_the_record() {
     let temp = private_temp("vanished-profile");
@@ -613,9 +572,6 @@ fn pid_record_with_a_vanished_profile_drops_only_the_record() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
-/// S2.2: a record without a usable `enginePid` proves nothing, so both the
-/// recorded directory and any process stay alone - deletion needs the engine
-/// alive AND its command line carrying our `--user-data-dir=<record>`.
 #[test]
 fn pid_record_without_an_engine_pid_deletes_nothing() {
     let temp = private_temp("no-engine-pid");
@@ -654,10 +610,6 @@ fn pid_record_without_an_engine_pid_deletes_nothing() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
-/// A live process whose command line carries `token` as its own argument
-/// (`cmd /c ping ... & rem <token>`: the `rem` keeps the token out of ping's
-/// argv). The record sweep proves ownership from the command line, so the test
-/// must present a real one. The caller kills it.
 fn fake_engine(token: &str) -> Child {
     let mut cmd = Command::new("cmd");
     cmd.args(["/c", "ping", "-n", "300", "127.0.0.1", "&", "rem", token])
@@ -672,11 +624,6 @@ fn fake_engine(token: &str) -> Child {
     cmd.spawn().expect("spawn fake engine")
 }
 
-/// S2.2: the record's authority is one WHOLE `--user-data-dir=<recorded
-/// profile>` argument. A process whose command line merely starts with that
-/// path (`<profile>-suffix`) is a different profile, so neither that process
-/// nor its directory may be touched - while an exact argument match is still
-/// killed and swept.
 #[test]
 fn pid_record_matches_the_profile_argument_exactly() {
     let temp = private_temp("arg-match");

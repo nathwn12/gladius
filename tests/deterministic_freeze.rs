@@ -1,8 +1,3 @@
-//! W1 acceptance tests: the deterministic freeze (SPEC.md §5, S1.5 + S1.6).
-//!
-//! Every test drives the release binary in `mcp` mode over real stdio and the
-//! owned pinned `chrome-headless-shell`.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -32,7 +27,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -44,7 +39,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -119,7 +114,6 @@ fn shutdown(c: Client) {
     panic!("server did not exit after stdin EOF");
 }
 
-/// `file:///` URL for a repo fixture, with forward slashes on every platform.
 fn fixture_url(name: &str) -> String {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("tests");
@@ -132,7 +126,6 @@ fn fixture_url(name: &str) -> String {
     format!("file:///{s}")
 }
 
-/// The `text` part of a screenshot reply, parsed: the deterministic metadata.
 fn shot_meta(reply: &Value) -> Value {
     let parts = reply
         .get("content")
@@ -148,13 +141,6 @@ fn shot_meta(reply: &Value) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| panic!("screenshot meta is not json: {text}"))
 }
 
-/// SPEC.md S1.5 / D2: the freeze reaches what actually moves.
-///
-/// The fixture carries every motion source the stylesheet alone cannot stop:
-/// a WAAPI animation inside an open shadow root, an SVG `animateTransform`, a
-/// playing muted `<video>`, and a same-process iframe with its own CSS
-/// spinner. Two deterministic captures 500 ms apart must be byte-identical,
-/// and the reply must say what the walk reached.
 #[test]
 fn freeze_reaches_shadow_waapi_smil_and_media() {
     let mut c = Client::spawn_with_env(&[]);
@@ -238,25 +224,6 @@ fn freeze_reaches_shadow_waapi_smil_and_media() {
     shutdown(c);
 }
 
-/// SPEC.md S3.1: the repo's headline claim - two deterministic captures are
-/// byte-identical - asserted, on a page that is actually moving.
-///
-/// `tests/concurrency.rs` claimed this in a comment and asserted geometry,
-/// DSF and restoration instead, so a freeze that stopped nothing would have
-/// gone red nowhere (L5-1). The fixture is the S1.5 one: a CSS animation in a
-/// same-process frame, a WAAPI animation inside an open shadow root, an SVG
-/// SMIL timeline and a playing `<video>`. Two captures 750 ms apart must carry
-/// the same FNV-1a checksum over the same PNG byte length.
-///
-/// This is the discriminating test the item asks for: with the walk's
-/// animation pause disabled the two checksums differ and this fails (measured;
-/// see the W3 report). The freeze STYLESHEET alone is not the load-bearing
-/// part on this engine - the walk pauses CSS animations through
-/// `getAnimations()`, so emptying the stylesheet leaves the pixels still - but
-/// the frame's animation slides rather than rotates for a related reason: a
-/// rotating square is invariant under a quarter turn, and a capture gap that
-/// lands on a multiple of 90 degrees would hide a broken freeze behind a
-/// symmetry.
 #[test]
 fn two_deterministic_captures_have_equal_checksums() {
     let mut c = Client::spawn_with_env(&[]);
@@ -308,13 +275,6 @@ fn two_deterministic_captures_have_equal_checksums() {
     shutdown(c);
 }
 
-/// SPEC.md S1.6: the freeze and the measurement agree.
-///
-/// The fixture's box is translated 200 px by a step-end animation, so the live
-/// box and the animation-off box are different numbers. A plain
-/// `assert_layout` measures the live box; `assert_layout {deterministic:true}`
-/// measures the frozen one and echoes `freezeApplied`; a deterministic
-/// `screenshot` names its mode so "geometry under freeze" is searchable.
 #[test]
 fn assert_layout_can_measure_the_frozen_state() {
     let mut c = Client::spawn_with_env(&[]);

@@ -188,8 +188,6 @@ test("publisher creates no release page and writes only the version tag", () => 
   assert.doesNotMatch(text, /releases\/tags|api\(\s*["']releases|release\s*["'],\s*["']upload|browser_download_url|product-backup|sharedRef|verifyReleaseAppend|refs\/tags\/gladius|--clobber/);
 });
 
-// Historical fixture test: the append helper is unused by the current lane;
-// keep the proof that it would be safe if legacy pages were ever inspected.
 test("release-page append preserves every old asset and proves the versioned asset landed", () => {
   const old = { id: 7, tag_name: "gladius", name: "gladius 0.8.0", draft: false, prerelease: false, assets: [
     { name: "gladius-v0.8.0-windows-x86_64.zip", size: 10, digest: "sha256:old" },
@@ -254,7 +252,6 @@ test("bundled zip under bin/ provisions through the launcher with no override or
     mkdirSync(join(pkg, "bin"), { recursive: true });
     cpSync("npm/bin", join(pkg, "bin"), { recursive: true });
     cpSync("npm/package.json", join(pkg, "package.json"));
-    // Stage the built zip into bin/ exactly as prepare-release.mjs does.
     const zip = join(pkg, "bin", zipName);
     assembleRuntime(stage, zip);
     const manifest = JSON.parse(readFileSync("npm/engine-manifest.json"));
@@ -265,9 +262,6 @@ test("bundled zip under bin/ provisions through the launcher with no override or
     manifest.browser.asset.sha256 = "unpublished";
     writeFileSync(join(pkg, "engine-manifest.json"), JSON.stringify(manifest));
     const cache = join(dir, "engine");
-    // No GLADIUS_ENGINE_BUNDLE and OC_NO_NETWORK=1: the engine must come from
-    // the bundled zip, not a download or the diagnostics override. It exits 1
-    // only because the browser pin is deliberately unpublished.
     const result = spawnSync(process.execPath, [join(pkg, "bin/gladius-mcp.js")], {
       env: { ...releaseEnvironment(null), OC_NO_NETWORK: "1", GLADIUS_ENGINE_CACHE: cache },
       input: "", encoding: "utf8", windowsHide: true, timeout: 10000,

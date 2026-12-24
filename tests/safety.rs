@@ -156,16 +156,6 @@ fn finish(mut c: Client) {
     panic!("server did not exit after stdin EOF");
 }
 
-/// Scripted fake CDP engine (in-process, loopback only): answers the
-/// attach flow with canned results. The FIRST `Runtime.evaluate` carrying
-/// params fails with a session-death error; every later evaluate answers
-/// boolean true. Lets `wait_for` observe a dead session deterministically:
-/// closing a real target settles (teardown + detach + re-attach) inside one
-/// MCP round trip on this machine (probed), so the real engine always
-/// transparently recovers before the wait's first send — no flake can
-/// observe the corpse that way. The scripted error is the exact CDP shape
-/// the real engine emits, exercising the identical production path
-/// (`wait_for` -> `eval` -> `send_session` -> invalidate + typed error).
 struct FakeEngine {
     url: String,
     evals: Arc<AtomicUsize>,

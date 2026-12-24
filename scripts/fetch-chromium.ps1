@@ -24,7 +24,6 @@
   newest Stable (or an explicit -Version override), recomputes the entire
   manifest from the real downloaded files when it differs from the pin, and
   is a no-op (no download, no rewrite) when it equals the pin.
-#>
 param(
   [string]$SourcePath = '',
   [switch]$Force,
@@ -36,7 +35,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Pin (keep in lockstep with scripts/chromium-manifest.json).
 $PinnedVersion = '156.0.8078.80'
 $Platform = 'win64'
 $AssetName = 'chrome-headless-shell-win64.zip'
@@ -427,7 +425,6 @@ if ($zipLen -ne $ExpectedZipSize) {
   exit 1
 }
 
-# Stage beside the target (same volume) so the final move is an atomic rename.
 if (-not (Test-Path -LiteralPath $CacheRoot)) {
   New-Item -ItemType Directory -Path $CacheRoot | Out-Null
 }
@@ -451,7 +448,6 @@ try {
   $want = @{}
   foreach ($e in $Browser.files) { $want[$e.name] = $e }
   $actual = Get-RelFiles $stage
-  # Manifest names are zip-relative (include the top dir); actuals are stage-relative: identical sets.
   if ($actual.Count -ne $want.Count) {
     Write-Host ('staged file set mismatch: found={0} expected={1}; wrote nothing.' -f $actual.Count, $want.Count)
     exit 1

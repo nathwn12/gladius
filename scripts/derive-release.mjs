@@ -23,7 +23,6 @@ const FILES = {
 };
 const REPO_URL = "https://github.com/nathwn12/gladius";
 
-
 class Refusal extends Error {
   constructor(code, message) {
     super(message);
@@ -34,7 +33,6 @@ class Refusal extends Error {
 const refuse = (code, message) => {
   throw new Refusal(code, message);
 };
-
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -57,7 +55,6 @@ function bumpVersion(version, level) {
   if (level === "minor") return `${maj}.${min + 1}.0`;
   return `${maj}.${min}.${pat + 1}`;
 }
-
 
 function git(root, args) {
   return execFileSync("git", ["-C", root, ...args], {
@@ -128,7 +125,6 @@ function readCommits(root, base) {
     .filter((c) => /^[0-9a-f]{40}$/.test(c.sha));
 }
 
-
 function classify(commit) {
   const body = commit.body ?? "";
   const breakingBody = /^BREAKING[ -]CHANGE:/m.test(body);
@@ -174,7 +170,6 @@ function deriveLevel(records) {
       records.map((r) => `  ${r.sha.slice(0, 8)} ${r.type}: ${r.subject}`).join("\n"),
   );
 }
-
 
 function readManifestVersions(root) {
   const read = (rel) => {
@@ -237,9 +232,6 @@ function checkManifests(versions, manifest, pkgText, derived) {
         "commit range as the change it releases; this lane asserts the version, it never writes it",
     );
   }
-  // npm is the release: runtime.source is a retained legacy URL marker; the
-  // Releases page is empty, so it may 404 and is not a supported source.
-  // Pinning it to v<derived> keeps the manifest identity unambiguous.
   const source = manifest?.runtime?.source ?? "";
   const archive = manifest?.runtime?.archive?.name ?? "";
   if (!source.endsWith(`/v${derived}`) || !archive.includes(`v${derived}`)) {
@@ -261,7 +253,6 @@ function checkManifests(versions, manifest, pkgText, derived) {
     );
   }
 }
-
 
 function parseChangelog(text) {
   const lines = text.split("\n");
@@ -309,7 +300,6 @@ function closeChangelog(text, version, date) {
   lines.splice(parsed.unreleasedAt + 1, 0, "", `## [${version}] - ${date}`);
   return { changed: true, reason: `closed ## [Unreleased] into ## [${version}] - ${date}`, text: lines.join("\n"), parsed };
 }
-
 
 function deriveAll(opts = {}) {
   const root = opts.root ?? SELF_ROOT;
@@ -404,7 +394,6 @@ function deriveAll(opts = {}) {
   };
 }
 
-
 function report(result) {
   const out = [];
   const line = (k, v) => out.push(`  ${k.padEnd(12)}${v}`);
@@ -433,7 +422,6 @@ function report(result) {
   }
   return out.join("\n");
 }
-
 
 const CHECK_CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- something real.\n";
 
@@ -742,7 +730,6 @@ function runCheck() {
   return failed === 0 ? 0 : 1;
 }
 
-
 function main(argv) {
   const has = (f) => argv.includes(f);
   const valueOf = (flag) => {
@@ -885,7 +872,6 @@ function sectionBody(text, version) {
   const end = lines.findIndex((l, i) => i > start && /^##\s+\[/.test(l));
   return lines.slice(start + 1, end < 0 ? lines.length : end).join("\n").trim();
 }
-
 
 const COMMIT_LINE = /^commit: ([0-9a-f]{40})$/m;
 const LOCK_LINE = /^cargo-lock-sha256: ([0-9a-f]{64})$/m;

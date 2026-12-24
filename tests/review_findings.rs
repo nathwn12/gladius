@@ -1,20 +1,3 @@
-//! Review-findings proof tests: each drives the release binary in `mcp`
-//! mode over real stdio and proves one hardened behavior.
-//!
-//! - `notifications_get_no_reply` (P2): id-less requests get NO response.
-//! - `evaluate_distinguishes_null_from_undefined` (P2): `null` yields
-//!   `{"value":null}`; `undefined` is an explicit `no value` tool error.
-//! - `snapshot_caps_huge_page_at_source` (P2): a ~400KB page snapshots to
-//!   <=8000 chars.
-//! - `wait_for_hard_deadline` (P2): `ms:0` evaluates the condition once
-//!   (a missing selector is a typed timeout; an ms-only zero delay is an
-//!   immediate no-op success); missing selectors fail at the budget;
-//!   over-max budgets clamp to 15s.
-//!
-//! Every test drives the owned Chromium engine (pinned
-//! `chrome-headless-shell` from the versioned cache): there is
-//! no other launchable engine.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -43,7 +26,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -55,7 +38,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -94,7 +77,6 @@ impl Client {
         resp
     }
 
-    /// Raw JSON-RPC notification (NO `id`): per spec it must get NO reply.
     fn notify_raw(&mut self, method: &str, params: Value) {
         let frame = json!({"jsonrpc": "2.0", "method": method, "params": params});
         writeln!(self.stdin, "{frame}").expect("write stdin");
@@ -124,7 +106,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// EOF the server and require a clean exit (proves no hang, no orphan hold).
 fn shutdown(c: Client) {
     drop(c.stdin);
     let mut child = c.child;

@@ -1,8 +1,3 @@
-//! AX-ref keystone: snapshot bears stable refs; click/type/hover/select act
-//! by exact ref; stale refs fail typed; truncation is announced; text mode
-//! is preserved. Each test owns one server process and reaps its browser.
-//! These tests FAIL on the pre-keystone binary (text-only snapshot, no refs).
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -144,7 +139,6 @@ fn finish(mut c: Client) {
     shutdown(c);
 }
 
-/// Find the ref (`@eN`) of the snapshot line containing `needle`.
 fn find_ref(snap: &str, needle: &str) -> String {
     for line in snap.lines() {
         if line.contains(needle) {
@@ -346,7 +340,6 @@ fn refs_are_unique_across_snapshots() {
     finish(c);
 }
 
-/// The structured snapshot block (content[1]) as JSON.
 fn structured(v: &Value) -> Value {
     v.get("content")
         .and_then(|c| c.get(1))
@@ -471,8 +464,6 @@ fn snapshot_pages_without_renaming_refs() {
     finish(c);
 }
 
-/// P2: `type` reports the field's post-insert length and notes a transform,
-/// instead of an unconditional ok that hides maxlength truncation.
 #[test]
 fn type_reports_truncated_length() {
     let mut c = launch_on_fixture();

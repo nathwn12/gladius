@@ -28,7 +28,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -98,7 +98,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// Loopback server that answers 404 to every request (local only).
 fn serve_404() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind localhost");
     let port = listener.local_addr().expect("local addr").port();

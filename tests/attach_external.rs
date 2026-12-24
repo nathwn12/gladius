@@ -41,7 +41,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -53,7 +53,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -111,7 +111,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// EOF the server and require a clean exit (proves no hang, no orphan hold).
 fn shutdown(c: Client) {
     drop(c.stdin);
     let mut child = c.child;
@@ -182,7 +181,7 @@ impl External {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let child = cmd.spawn().expect("spawn external chromium");
         let pid = child.id();
@@ -200,8 +199,6 @@ impl External {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Block until `/json/version` answers (max ~30s), proving the external
-    /// engine is up independently of gladius.
     fn wait_ready(&mut self) {
         let t0 = Instant::now();
         let mut n = 0;
@@ -243,8 +240,6 @@ impl Drop for External {
     }
 }
 
-/// GET `<base>/json/version` over plain std HTTP (local only). Returns the
-/// `webSocketDebuggerUrl` when the engine answers.
 fn version_ws(base: &str) -> Option<String> {
     version_ws_dbg(base).ok()
 }
@@ -312,7 +307,6 @@ fn version_ws_dbg(base: &str) -> Result<String, String> {
         .ok_or_else(|| "no webSocketDebuggerUrl".to_string())
 }
 
-/// Profile dirs owned by one gladius pid: `%TEMP%/gladius-<pid>-*`.
 fn profile_dirs(owner_pid: u32) -> Vec<std::path::PathBuf> {
     let prefix = format!("gladius-{owner_pid}-");
     std::fs::read_dir(std::env::temp_dir())

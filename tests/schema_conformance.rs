@@ -1,9 +1,3 @@
-//! Schema conformance: every tool's success payload matches its own
-//! `outputSchema` (required keys present, every present key's JSON type
-//! allowed, no undeclared keys). One case per tool against the real handler
-//! over MCP stdio; a tool with no case fails via the completeness assertion
-//! so a new tool cannot slip past.
-
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};

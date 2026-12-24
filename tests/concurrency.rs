@@ -36,7 +36,7 @@ impl Client {
             cmd.env(k, v);
         }
         #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x08000000);
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
@@ -47,7 +47,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF: server closed stdout, clean end.
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -131,13 +131,10 @@ impl Client {
         v
     }
 
-    /// Next parsed frame, up to `dur`. `None` only on timeout.
     fn next(&self, dur: Duration) -> Option<Value> {
         self.next_raw(dur).map(|line| Self::parse_frame(&line))
     }
 
-    /// Drain lines for `dur`, returning all parsed responses. Nothing is
-    /// ever discarded: callers assert on the complete vector.
     fn drain(&self, dur: Duration) -> Vec<Value> {
         self.drain_stamped(Instant::now() + dur)
             .into_iter()
@@ -145,8 +142,6 @@ impl Client {
             .collect()
     }
 
-    /// Collect every stdout frame until `end`, timestamped at receipt.
-    /// Nothing is ever discarded: callers assert on the complete vector.
     fn drain_stamped(&self, end: Instant) -> Vec<(Instant, Value)> {
         let mut out = Vec::new();
         loop {
@@ -162,19 +157,10 @@ impl Client {
         out
     }
 
-    /// Wait until a response with `id` arrives (nothing ignored), up to
-    /// `dur`. Any other valid frame seen meanwhile fails the test.
-    /// NOTE: discards nothing; unexpected frames are collected and
-    /// asserted empty.
     fn wait_id(&self, id: &Value, dur: Duration, what: &str) -> Value {
         self.wait_ids(std::slice::from_ref(id), dur, what).remove(0)
     }
 
-    /// Wait until responses for ALL of `ids` have arrived (nothing
-    /// ignored), up to `dur`. Returns them in `ids` order. Unexpected or
-    /// duplicate frames fail the test instead of being discarded: there is
-    /// no allowed set — `wait_ids_extra` plus the `drain_stamped` windows
-    /// already account for every frame, so any extra here is a defect.
     fn wait_ids(&self, ids: &[Value], dur: Duration, what: &str) -> Vec<Value> {
         let (matched, extra) = self.wait_ids_extra(ids, dur, what);
         assert!(
@@ -255,8 +241,6 @@ fn assert_window(resps: &[Value], forbidden: &Value, allowed: &[Value], what: &s
     }
 }
 
-/// A `notifications/cancelled` is a notification: the server emits no frame
-/// for it. Drain a bounded window and account for every frame seen.
 fn assert_cancel_silent(c: &Client, id: &Value, what: &str) {
     let got = c.drain(Duration::from_millis(500));
     assert_window(&got, id, &[], what);
@@ -284,7 +268,6 @@ fn ping_during_long_call() {
     );
 }
 
-/// S2.3: a cancel is a notification - it gets no response, now or later.
 #[test]
 fn cancelled_call_is_silent() {
     let mut c = Client::spawn();
@@ -315,8 +298,8 @@ fn cancelled_call_is_silent() {
 fn duplicate_id_newest_generation_wins_single_response() {
     let mut c = Client::spawn();
     let t0 = Instant::now();
-    c.wait_for(json!(7), 2000); // older generation: superseded, must stay silent
-    c.wait_for(json!(7), 100); // newer generation: answers fast
+    c.wait_for(json!(7), 2000);
+    c.wait_for(json!(7), 100);
     let got = c.drain_stamped(t0 + Duration::from_secs(3));
     assert_eq!(
         got.len(),
@@ -343,7 +326,7 @@ fn duplicate_id_at_capacity_single_response() {
         c.wait_for(json!(id), 1200);
     }
     std::thread::sleep(Duration::from_millis(200));
-    c.wait_for(json!(1), 100); // supersedes the in-flight id 1
+    c.wait_for(json!(1), 100);
     let got = c.drain_stamped(t0 + Duration::from_secs(3));
     assert_eq!(
         got.len(),
@@ -573,7 +556,7 @@ fn writer_death_exits_cleanly_no_panic() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd.creation_flags(0x08000000);
     let mut child = cmd.spawn().expect("spawn gladius mcp");
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
@@ -882,10 +865,6 @@ fn deterministic_capture_serializes_with_navigation() {
     assert!(closed.get("error").is_none(), "close: {closed}");
 }
 
-/// The page's motion preference right now. On an engine without
-/// `Emulation.setEmulatedMedia` (the pinned chrome-headless-shell) this is the
-/// HOST's preference, so it is the value a capture must leave untouched - not
-/// a constant `false`.
 fn motion_baseline(c: &mut Client) -> bool {
     c.call(
         json!(900),
@@ -898,16 +877,6 @@ fn motion_baseline(c: &mut Client) -> bool {
         .unwrap_or(false)
 }
 
-/// A deterministic capture must WAIT for an in-flight navigation (blocking fix
-/// 2, discriminating direction). The exec lock is what serializes them: the
-/// navigate holds it for its whole load wait, so a capture sent while the
-/// navigation is still loading cannot start until the navigation returns.
-///
-/// The page is served by a loopback server that signals the test when it has
-/// received the request (so the navigation is provably in flight) and then
-/// holds its response for 800 ms. With the lock the capture answers only after
-/// the navigation completes; without it the capture answers in ~150 ms, before
-/// the navigation it should have waited for.
 #[test]
 fn capture_waits_for_an_in_flight_navigation() {
     use std::io::{Read as _, Write as _};
@@ -1215,15 +1184,6 @@ fn cancel_in_the_entry_window_never_mutates() {
     let _ = c.wait_id(&json!(31), Duration::from_secs(30), "close");
 }
 
-/// Case B isolates the LIVENESS RECHECK under the gate: the abort is skipped
-/// (`GLADIUS_TEST_ABORT_SKIP`), the waiter holds the gate for 1.5 s, and the
-/// cancelled task is queued behind it. When the gate is handed over the task
-/// must bail on the recheck instead of entering a 3 s capture that would leave
-/// the freeze stylesheet and the capture's dsf visible.
-///
-/// The observation is deliberately lock-free (`wait_for` polls the page
-/// without the execution lock): if the task had entered, the page would show
-/// the overrides for three seconds and the wait would time out.
 #[test]
 fn cancel_while_queued_never_enters_the_section() {
     let mut c = Client::spawn_extra(&[

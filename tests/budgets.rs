@@ -52,7 +52,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -99,8 +99,6 @@ impl Client {
         }
     }
 
-    /// The next frame whose `id` is `id`, ignoring other frames (a cancel
-    /// answer and a later response can interleave), up to `dur`.
     fn wait_id(&self, id: &Value, dur: Duration, what: &str) -> Value {
         let end = Instant::now() + dur;
         loop {
@@ -151,9 +149,6 @@ fn reason_of(v: &Value) -> String {
         .to_string()
 }
 
-/// S2.3 (a): a wedged `Runtime.evaluate` returns inside `_budgetMs` with a
-/// typed `timeout`/`budget_exceeded`, and the execution lock is free
-/// afterwards (a lock-taking call works).
 #[test]
 fn a_wedged_call_returns_typed_timeout_and_frees_the_lock() {
     let mut c = Client::spawn(&[]);
@@ -440,8 +435,6 @@ fn a_wedged_critical_call_returns_typed_timeout_and_frees_the_lock() {
     panic!("server did not exit after stdin EOF");
 }
 
-/// S2.3 (b): a `notifications/cancelled` during a deterministic capture gets
-/// no response, while the page's viewport override is still restored.
 #[test]
 fn cancelled_call_is_silent() {
     const STATE: &str = "[window.innerWidth, window.innerHeight, \

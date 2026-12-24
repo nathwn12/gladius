@@ -43,8 +43,6 @@ export function validateBlobMap(text) {
   return map;
 }
 
-// Historical only: the release-page helpers below are retained for reading old
-// fixtures. No lane here creates, patches or uploads a GitHub Release page.
 export function releaseIdentity(release) {
   if (!release) return null;
   const { id, tag_name, name, body, draft, prerelease } = release;
@@ -63,10 +61,6 @@ export function resolveTagCommit(ref, readTagObject) {
 
 export const versionTagName = (version) => `v${version}`;
 
-/// Prove a release-page mutation only appended the versioned asset. Every
-/// pre-existing asset must survive byte-identical, and each expected new
-/// asset must land with the exact size and digest from the receipt. A missing
-/// asset or a changed byte fails closed instead of reading as a green publish.
 export function verifyReleaseAppend(before, after, appended) {
   need(before && after, "release page missing before or after append");
   need(before.id === after.id && before.tag_name === after.tag_name, "release page identity changed");
@@ -139,8 +133,6 @@ export function verifyArtifacts(dir, r) {
   need(pkg.name === "gladius-mcp" && pkg.version === r.version && manifest.serverVersion === r.version && manifest.commit === r.commit, "package identity mismatch");
   need(manifest.runtime.source === `https://github.com/nathwn12/gladius/releases/download/v${r.version}`, "runtime legacy URL marker mismatch");
   need(manifest.runtime.archive.name === runtime.name && manifest.runtime.archive.size === runtime.size && manifest.runtime.archive.sha256 === runtime.sha256, "manifest archive mismatch");
-  // npm is the release: the runtime zip must ride inside the tarball under
-  // bin/, byte-identical to the staged runtime artifact.
   const bundled = packed(`package/bin/${runtime.name}`);
   need(Buffer.isBuffer(bundled) && bundled.length === runtime.size && sha256(bundled) === runtime.sha256, "bundled runtime zip missing from npm tarball or byte mismatch");
   const browser = JSON.parse(readFileSync(new URL("./chromium-manifest.json", import.meta.url))).browser;

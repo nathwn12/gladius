@@ -1,9 +1,3 @@
-//! G4a trusted main-frame input: `click` dispatches a real CDP pointer
-//! sequence (isTrusted, pointerdown/mousedown/pointerup/mouseup/click) with
-//! an elementFromPoint occlusion guard; `type` uses `Input.insertText` into
-//! a focused + select-all target. Each test owns one server process and
-//! reaps its browser.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -36,7 +30,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");

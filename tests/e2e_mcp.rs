@@ -1,8 +1,3 @@
-//! End-to-end test: spawns the release binary in `mcp` mode over real
-//! stdio and drives the frozen tool contract against a local fixture page.
-//! Headless only; the `close` tool (plus server EOF) must leave no browser
-//! process behind.
-
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -34,7 +29,7 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .creation_flags(0x08000000); // CREATE_NO_WINDOW
+            .creation_flags(0x08000000);
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
         let stdout: ChildStdout = child.stdout.take().expect("child stdout");
@@ -45,7 +40,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -109,8 +104,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// One-shot localhost HTTP server for the `fetch_text` test (std only).
-/// Serves `body` once, then exits. Returns the bound port.
 fn serve_once(body: &'static str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind localhost");
     let port = listener.local_addr().expect("local addr").port();
@@ -118,7 +111,7 @@ fn serve_once(body: &'static str) -> u16 {
         if let Ok((mut s, _)) = listener.accept() {
             use std::io::Read;
             let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf); // consume the request head
+            let _ = s.read(&mut buf);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),

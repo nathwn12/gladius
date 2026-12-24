@@ -1,10 +1,3 @@
-//! G3 real-AX snapshot: roles/names/states from Accessibility.getFullAXTree,
-//! backend-id stamping, shadow DOM, password redaction, and frame snapshots.
-//! Each test owns one server process and reaps its browser.
-//! RED PROOF: on the pre-G3 tree `snapshot {"mode":"ax"}` falls back to the
-//! legacy heuristic (no shadow piercing), so the shadow-button assertion
-//! fails there and passes here.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -344,9 +337,6 @@ fn default_ax_full_semantics() {
     finish(c);
 }
 
-/// P1 structural: a ref inside an open shadow root is actionable. The old
-/// `document.querySelector('[data-gladius-ref]')` resolver could not see into
-/// the shadow root, so this click and type both returned a typed stale_ref.
 #[test]
 fn shadow_refs_are_actionable() {
     let mut c = launch_on_ax();

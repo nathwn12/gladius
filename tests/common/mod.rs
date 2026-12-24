@@ -1,22 +1,3 @@
-//! Shared path derivation for the pinned `chrome-headless-shell`.
-//!
-//! The pin has exactly one home: `scripts/chromium-manifest.json`. `gladius` is
-//! a binary-only crate, so an integration test cannot reach an internal
-//! constant; these tests read the manifest itself rather than restating a
-//! version - a literal is how three call sites came to name a browser the
-//! manifest had already retired.
-//!
-//! Rules reproduced here, and where each one comes from:
-//! - cache root: `$env:GLADIUS_CHROMIUM_CACHE` if set, else
-//!   `%LOCALAPPDATA%\gladius\chromium` - `scripts/fetch-chromium.ps1` 116-122.
-//! - cache dir: `<version>-<first 8 hex chars of the zip sha256>` -
-//!   `scripts/fetch-chromium.ps1` 46 (`$ZipShort8 = $ExpectedZipSha256.Substring(0, 8)`)
-//!   and 124 (`$CacheDir = Join-Path $CacheRoot ("{0}-{1}" -f $PinnedVersion, $ZipShort8)`).
-//!   The short-8 rule lives here once, for every test; the script owns it for
-//!   provisioning.
-//! - exe: `<cache dir>\chrome-headless-shell-win64\chrome-headless-shell.exe` -
-//!   `scripts/fetch-chromium.ps1` 50 and 125.
-
 use std::path::{Path, PathBuf};
 
 /// The manifest, addressed from the crate root, never the process cwd.
@@ -29,8 +10,6 @@ fn manifest() -> serde_json::Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
-/// `(browser.version, browser.asset.sha256)` - the only two fields the cache
-/// directory name is built from.
 fn pin() -> (String, String) {
     let m = manifest();
     let browser = m
@@ -61,14 +40,6 @@ fn cache_root() -> PathBuf {
     }
 }
 
-/// The pinned browser the engine and these tests both run. An explicit
-/// `GLADIUS_CHROMIUM` exe still wins - but only when it lives inside the
-/// pinned cache directory, `<version>-<first 8 hex of the zip sha256>`.
-/// Without that check a machine could point this at the retired browser and go
-/// green while CI proved the current one, which is the exact drift this helper
-/// exists to prevent. Path-derived only: a sha256 of a 217 MB exe per test
-/// binary would cost more than it proves, and the provisioner already verifies
-/// every file it writes into that directory.
 pub fn pinned_chromium_exe() -> PathBuf {
     let (version, sha256) = pin();
     let short8 = sha256.get(..8).unwrap_or_else(|| {

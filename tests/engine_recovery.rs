@@ -32,7 +32,7 @@ struct Client {
     rx: Receiver<String>,
     next_id: i64,
     child: Child,
-    /// Server STDERR (the launch counter lives there).
+
     log: PathBuf,
 }
 
@@ -50,7 +50,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -62,7 +62,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -111,8 +111,6 @@ impl Client {
         self.result("tools/call", json!({"name": name, "arguments": args}))
     }
 
-    /// Relaunch attempts this server has logged so far. Read after each call
-    /// that could have launched, so a second attempt is caught immediately.
     fn relaunch_attempts(&self) -> usize {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
@@ -145,8 +143,6 @@ fn error_reason(v: &Value) -> String {
         .to_string()
 }
 
-/// `(pid, ppid)` for every live owned-browser process
-/// (`chrome-headless-shell.exe`; read-only WMI query).
 fn engine_parentage() -> Vec<(u32, u32)> {
     let mut q = Command::new("powershell");
     q.args([
@@ -177,8 +173,6 @@ fn engine_parentage() -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Kill one process tree (only ever pids this test observed as its own
-/// server's children).
 fn kill_tree(pid: u32) {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/T", "/F"])

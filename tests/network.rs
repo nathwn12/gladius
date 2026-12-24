@@ -1,9 +1,3 @@
-//! Phase 5: network capture. The `network` tool returns captured
-//! requests/responses (method, url, status, resource type, timing) with an
-//! optional filter - the observable counterpart to the `wait_for networkIdle`
-//! quiet-window sense. Proved against a fixture that issues fetch + XHR plus
-//! a subresource load. Each test owns one server and reaps its engine.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};

@@ -80,9 +80,6 @@ try {
   const pkg = path.join(work, "npm");
   fs.cpSync("npm", pkg, { recursive: true });
   fs.copyFileSync(path.join(out, "engine-manifest.json"), path.join(pkg, "engine-manifest.json"));
-  // The tarball IS the release: stage the built zip into bin/ so the launcher
-  // provisions it locally with no GitHub Release page. bin/ is already in the
-  // package files whitelist. Prove the staged bytes match the built archive.
   const stagedZip = path.join(pkg, "bin", bundle);
   fs.copyFileSync(path.join(out, bundle), stagedZip);
   need(fs.statSync(stagedZip).size === archive.length && sha256(read(stagedZip)) === sha256(archive), "staged runtime zip differs from the built archive");
@@ -96,9 +93,6 @@ try {
       cwd: root, windowsHide: true, stdio: "inherit", env: { ...process.env, RELEASE_CHECK_TARBALL: tarball },
     });
   });
-  // No --bundle on purpose: the built zip rides inside the staged tarball's
-  // bin/, so this is the exact shape a stranger installs from npm, with no
-  // GitHub Release in existence. The launcher still verifies size and sha256.
   gate("cleanroom", () => run(process.execPath, ["scripts/cleanroom-check.mjs", "--tarball", tarball], releaseEnvironment(null)));
   fs.writeFileSync(path.join(out, "release-notes.md"), releaseNotes(version, sha256(archive)));
   need(capture("git", ["rev-parse", "HEAD"]) === commit && capture("git", ["status", "--porcelain"]) === "", "source changed during release gate");

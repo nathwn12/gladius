@@ -49,7 +49,7 @@ struct Client {
     rx: Receiver<String>,
     next_id: i64,
     child: Child,
-    /// stderr lines captured from the server (launch/port/profile notes).
+
     err_rx: Receiver<String>,
 }
 
@@ -67,7 +67,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -152,7 +152,6 @@ impl Client {
         )
     }
 
-    /// stderr lines seen so far (non-blocking drain).
     fn stderr_drain(&self) -> Vec<String> {
         let mut out = Vec::new();
         while let Ok(l) = self.err_rx.try_recv() {
@@ -175,7 +174,6 @@ fn content_text(v: &Value) -> String {
         .to_string()
 }
 
-/// Graceful `close` then EOF; requires a clean server exit.
 fn finish(mut c: Client) {
     let closed = c.call("close", json!({}), Duration::from_secs(30));
     assert!(closed.get("isError").is_none(), "close ok: {closed}");
@@ -199,7 +197,6 @@ fn finish(mut c: Client) {
     }
 }
 
-/// EOF the server without `close` and require a clean exit.
 fn shutdown(c: Client) {
     drop(c.stdin);
     let mut child = c.child;
@@ -221,7 +218,6 @@ fn shutdown(c: Client) {
     }
 }
 
-/// Profile dirs owned by one gladius pid: `%TEMP%/gladius-<pid>-*`.
 fn profile_dirs(owner_pid: u32) -> Vec<std::path::PathBuf> {
     let prefix = format!("gladius-{owner_pid}-");
     std::fs::read_dir(std::env::temp_dir())
@@ -251,7 +247,7 @@ fn shell_windows() -> Vec<(u32, i64)> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        q.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        q.creation_flags(0x08000000);
     }
     let out = q.spawn().expect("spawn window query").wait_with_output();
     let out = match out {
@@ -267,8 +263,6 @@ fn shell_windows() -> Vec<(u32, i64)> {
         .collect()
 }
 
-/// `GET http://127.0.0.1:<port>/json/version` over plain std HTTP (local
-/// only). Returns the parsed JSON body.
 fn json_version(port: u16) -> Option<Value> {
     let host = format!("127.0.0.1:{port}");
     let req = format!("GET /json/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
@@ -602,7 +596,7 @@ fn headless_occupied_profile_does_not_disturb_first_browser() {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         cmd.spawn().expect("spawn shell")
     }
@@ -761,7 +755,7 @@ fn headless_headed_request_fails_closed() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x08000000);
     }
     let mut child = cmd.spawn().expect("spawn headed cli");
     let mut code: Option<i32> = None;

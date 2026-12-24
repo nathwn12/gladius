@@ -1,5 +1,3 @@
-# nathwn12 house CI — stack: rust (copy to .github/workflows/ci.yml)
-# Docs-only change (*.md, docs/, LICEN[CS]E) keeps the required check green in seconds and runs no build.
 name: ci
 on:
   workflow_dispatch:
@@ -21,15 +19,7 @@ jobs:
   build:
     # Pinned image: the required gate must not drift with a runner rollout.
     runs-on: windows-2022
-    # Merge gate: static checks only - everything here must be provable from
-    # a clean checkout with no owned browser and no release build. The required
-    # `test` job compiles the test targets; browser suites live in the advisory
-    # `env-suites` job. release.yml runs no cargo test at all.
     steps:
-      # Action majors were verified against the GitHub Releases API on 2026-10-17:
-      # actions/checkout v7 (latest v7.0.1, published 2026-07-20) — the same
-      # major the repo's other workflows already use. v4 is Node-20 and the
-      # runner annotates its deprecation.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -54,11 +44,6 @@ jobs:
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
-      # The npm manifest's `browser` block is derived from
-      # scripts/chromium-manifest.json at release time (prepare-release.mjs),
-      # because the published package ships no scripts/ to derive it from. This
-      # is the witness: bump the pin without regenerating the committed npm copy
-      # and the PR goes red here, before a release can ship two pins.
       - name: browser pin matches the committed npm manifest
         if: steps.scope.outputs.code == 'true'
         shell: bash
@@ -83,14 +68,10 @@ jobs:
           }
           console.log(`browser pin matches: ${chromium.version}, ${chromium.files.length} files, zip sha256 ${chromium.asset.sha256.slice(0, 8)}`);
           JS
-      # Pinned to the crate MSRV (1.88.0, same as rust-toolchain.toml and the
-      # release workflow), with the fmt + clippy components the gates need.
       - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
         if: steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
-      # Cargo registry + build cache (keyed on the lockfile): keeps the
-      # typical run inside the <5 min budget.
       - name: restore cargo cache
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -115,8 +96,6 @@ jobs:
         if: always()
         run: |
           echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - build skipped, the check stays green' }}"
-  # Required, deterministic gate: proves the test targets still compile without
-  # launching a browser. The browser-dependent suites live in env-suites (advisory).
   test:
     runs-on: windows-2022
     timeout-minutes: 20
@@ -171,17 +150,12 @@ jobs:
   env-suites:
     runs-on: windows-2022
     continue-on-error: true
-    # 126 MB browser download + a from-scratch `cargo test` build + a suite that
-    # took 406.7 s locally. 45 min is headroom, not a flake margin.
     timeout-minutes: 45
     steps:
-      # Same action major as the build job and the repo's other workflows.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Job-scoped: a job cannot read the build job's step outputs, so the same
-      # docs-only detection runs here rather than coupling the two jobs.
       - name: Detect a docs-only change
         id: scope
         shell: bash
@@ -202,12 +176,8 @@ jobs:
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
-      # Same pin as the build job (crate MSRV 1.88.0). No rustfmt/clippy: this
-      # job only compiles and runs tests.
       - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
         if: steps.scope.outputs.code == 'true'
-      # Its own cache entry, keyed apart from the build job's `cargo-...` key, so
-      # the two jobs do not evict each other's `target` on every run.
       - name: restore cargo cache
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -264,8 +234,6 @@ jobs:
             Write-Host ("left {0} unlisted file(s) in place; the provisioner decides." -f $unexpected.Count)
             $unexpected | ForEach-Object { Write-Host ("  unlisted: {0}" -f $_.FullName.Substring($dir.Length + 1)) }
           }
-      # Same invocation browser-update.yml uses. Idempotent: a verified cache is
-      # a no-op; a missing or mismatched one downloads and verifies the pin.
       - name: provision the pinned browser
         if: steps.scope.outputs.code == 'true'
         shell: pwsh
@@ -273,11 +241,8 @@ jobs:
       - name: cargo test
         id: cargo_test
         if: steps.scope.outputs.code == 'true'
-        # Advisory: let the remaining suites run so the summary reports each one.
         continue-on-error: true
         run: cargo test --locked
-      # Moved verbatim from the local release gate (prepare-release.mjs). A
-      # release build is needed by the two commands that consume the binary.
       - name: build release for advisory suites
         if: steps.scope.outputs.code == 'true'
         run: cargo build --release --locked --features selftest

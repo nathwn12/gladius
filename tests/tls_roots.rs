@@ -30,7 +30,6 @@ fn repo_file(name: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
-/// The declaration line for one dependency, comments excluded.
 fn dep_line(manifest: &str, name: &str) -> String {
     let needle = format!("{name} = ");
     manifest

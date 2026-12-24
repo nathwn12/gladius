@@ -1,9 +1,3 @@
-//! Actionability gates (G-1/G-2/G-3): `click`, `type` and `hover` must
-//! refuse non-actionable elements as tool errors instead of reporting
-//! `{"ok":true}`. Each test owns one server process and must leave no
-//! browser behind. Positive controls prove visible elements still work,
-//! and missing selectors keep the exact `element not found` behavior.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -36,7 +30,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -48,7 +42,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -110,7 +104,6 @@ fn is_error(v: &Value) -> bool {
     v.get("isError").is_some()
 }
 
-/// EOF the server and require a clean exit (proves no hang, no orphan hold).
 fn shutdown(c: Client) {
     drop(c.stdin);
     let mut child = c.child;

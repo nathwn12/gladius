@@ -11,7 +11,6 @@ const publishText = readSibling("publish-release.mjs");
 const stageText = readSibling("../.github/workflows/stage-release.yml");
 const prepText = readSibling("prepare-release.mjs");
 const docText = ["../README.md", "../docs/PUBLISHING.md", "../docs/GUIDE.md", "../npm/README.md", "../npm/engine-manifest.json"].map(readSibling).join("\n");
-// A release page is a remote write we no longer make anywhere in the lane.
 const pageWrite = /(?:releases\/tags|api\(\s*["']releases|release\s*["'],\s*["']upload|browser_download_url|product-backup|["']PATCH["']|sharedRef|verifyReleaseAppend)/;
 const noPages = (s) => !pageWrite.test(s);
 const checks = [

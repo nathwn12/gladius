@@ -1,12 +1,3 @@
-//! G4b: frame-scoped actions + key combos. Same-process iframes first.
-//! `click`/`type`/`hover`/`select`/`upload` accept `frame=<CDP frameId>`
-//! (CSS selectors; `@eN`+`frame` is a typed `invalid_args` - refs are
-//! main-frame only). Coordinates map leaf-rect -> owner chain (padding +
-//! border per ancestor, JS rect chain) with dispatch on the page session.
-//! Key combos (`Ctrl+A`, `Shift+Tab`, ...) hold modifiers with the
-//! Alt=1/Ctrl=2/Meta=4/Shift=8 mask; Ctrl/Meta/Alt bases are rawKeyDown with
-//! no text. Each test owns one server process and reaps its browser.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -30,8 +21,6 @@ fn content_type(name: &str) -> &'static str {
     }
 }
 
-/// Static fixture server. `xonly` serves ONLY `/x.html` (cross-origin child
-/// content); otherwise serves the frames fixtures.
 fn serve(xonly: bool) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind localhost");
     let port = listener.local_addr().expect("local addr").port();
@@ -111,7 +100,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -212,7 +201,6 @@ fn finish(mut c: Client) {
     }
 }
 
-/// FrameId of the frame whose url contains `needle` (panics when absent).
 fn frame_id(c: &mut Client, needle: &str) -> String {
     let listed = c.call("targets", json!({}));
     assert!(listed.get("isError").is_none(), "targets ok: {listed}");
@@ -236,7 +224,6 @@ fn frame_id(c: &mut Client, needle: &str) -> String {
     panic!("no frame for {needle}: {v}");
 }
 
-/// `evaluate` in a frame realm, returning the `{"value": ...}` payload.
 fn fev(c: &mut Client, frame: &str, expr: &str) -> Value {
     let r = c.call("evaluate", json!({"expression": expr, "frame": frame}));
     assert!(
@@ -246,13 +233,10 @@ fn fev(c: &mut Client, frame: &str, expr: &str) -> Value {
     content_obj(&r)
 }
 
-/// `evaluate` in a frame realm without asserting (for multi-statement
-/// resets whose completion value the engine reports as undefined).
 fn fev_ignored(c: &mut Client, frame: &str, expr: &str) {
     let _ = c.call("evaluate", json!({"expression": expr, "frame": frame}));
 }
 
-/// Main-frame evaluate, returning the `{"value": ...}` payload.
 fn mev(c: &mut Client, expr: &str) -> Value {
     let r = c.call("evaluate", json!({"expression": expr}));
     assert!(r.get("isError").is_none(), "evaluate ok: {r}");

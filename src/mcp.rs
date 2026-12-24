@@ -425,7 +425,6 @@ pub async fn serve() -> Result<(), String> {
 
     let mut reader = BufReader::new(tokio::io::stdin());
     loop {
-        // stdin await bounded only by client EOF/close; writer exit wakes the loop.
         let next: FrameRead = tokio::select! {
             biased;
             _ = &mut writer_done_rx => {

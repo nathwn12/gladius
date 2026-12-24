@@ -18,9 +18,6 @@ fn read_rel(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
-/// Every `Command::new` line must have a `creation_flags(0x08000000)` line
-/// within 30 lines after it (covers the shared `std_cmd` spawn pattern,
-/// where two `Command::new` sites feed one flagged builder).
 fn assert_flagged(rel: &str, text: &str) {
     let lines: Vec<&str> = text.lines().collect();
     for (i, ln) in lines.iter().enumerate() {
@@ -131,9 +128,6 @@ fn forbidden_patterns() -> Vec<&'static str> {
     ]
 }
 
-/// Scan one source text, returning `src/{name}:{line}` hits. The legitimate
-/// caps knob (`GLADIUS_BACKEND_CAPS`) is scrubbed before matching so only
-/// the removed bare `GLADIUS_BACKEND` knob (and `GLADIUS_CHROME`) can hit.
 fn scan_text(name: &str, text: &str) -> Vec<String> {
     let mut hits = Vec::new();
     for (i, ln) in text.lines().enumerate() {

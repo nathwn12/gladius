@@ -41,7 +41,7 @@ impl Client {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let mut child = cmd.spawn().expect("spawn gladius mcp");
         let stdin = child.stdin.take().expect("child stdin");
@@ -53,7 +53,7 @@ impl Client {
             loop {
                 line.clear();
                 match r.read_line(&mut line) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => break,
                     Ok(_) => {
                         let _ = tx.send(line.trim_end().to_string());
                     }
@@ -125,8 +125,6 @@ fn reason_of(v: &Value) -> String {
         .to_string()
 }
 
-/// The ref `snapshot` issued for the element whose accessible name is
-/// `needle`, or None when the AX tree does not carry it.
 fn ref_for(snapshot_text: &str, needle: &str) -> Option<String> {
     for line in snapshot_text.lines() {
         if line.contains(needle) {

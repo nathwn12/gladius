@@ -165,7 +165,6 @@ jobs:
           HEAD_REF: ${{ steps.lockinfo.outputs.head_ref }}
         run: |
           set -euo pipefail
-          # Stage only lockfiles: JS locks plus Cargo.lock. No manifests, no source.
           mapfile -d '' locks < <(find . -type f \( -name bun.lock -o -name bun.lockb -o -name pnpm-lock.yaml -o -name package-lock.json -o -name Cargo.lock \) -not -path '*/node_modules/*' -not -path '*/target/*' -print0)
           if [ "${#locks[@]}" -gt 0 ]; then
             git add -A -- "${locks[@]}"

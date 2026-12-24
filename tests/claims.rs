@@ -1,9 +1,3 @@
-//! W1/W3 acceptance tests: the claims match the code (SPEC.md §5 S1.9, §7
-//! S3.4 + S3.5).
-//!
-//! These are mechanical checks over the docs tree and the shipped launcher, so
-//! a claim cannot outrun what the binary and the release lane actually do.
-
 use std::path::{Path, PathBuf};
 
 fn docs_dir() -> PathBuf {
@@ -33,13 +27,6 @@ fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
-/// SPEC.md S1.9: no doc may claim byte identity without scoping it.
-///
-/// Byte identity is over PNG bytes from gladius's OWN encoder, and the freeze
-/// has a scope (main document, same-process frames, open shadow roots, CSS
-/// animation, WAAPI, SMIL, media). So a paragraph that says "provably
-/// identical" or "byte-identical" must also say "encoder" or "same engine",
-/// and the guide must carry the `sampled` boundary and the no-scroll sentence.
 #[test]
 fn docs_scope_the_determinism_claim() {
     let mut files = Vec::new();
@@ -82,8 +69,6 @@ fn docs_scope_the_determinism_claim() {
     );
 }
 
-/// A minimal MCP client: `claims.rs` needs the LIVE `tools/list`, and that is
-/// answered without launching an engine, so no browser is involved here.
 fn tools_list() -> Vec<String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
@@ -97,7 +82,7 @@ fn tools_list() -> Vec<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x08000000);
     }
     let mut child = cmd.spawn().expect("spawn gladius mcp");
     let mut stdin = child.stdin.take().expect("child stdin");

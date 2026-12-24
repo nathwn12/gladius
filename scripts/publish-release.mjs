@@ -6,9 +6,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { need, sha256, verifyReceipt, verifyArtifacts, versionTagName, assertNetworkAllowed } from "./release-handoff.mjs";
 import { publishAndVerify, verifyRegistry } from "./registry-verification.mjs";
 
-// Zero GitHub Release pages: the version tag and the npm registry are the
-// only remote writes this publisher makes. Nothing creates, patches or
-// uploads a release page or a release asset, and no existing page is read.
 const repo = "nathwn12/gladius";
 const env = process.env;
 const gh = (args, input) => {

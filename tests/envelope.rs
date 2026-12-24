@@ -1,9 +1,3 @@
-//! Envelope contract: machine-readable `structuredContent` on every tool
-//! error (prose in `content[0].text` byte-identical), a structured second
-//! content block on AX `snapshot`, and a caps-aware `capabilities` manifest
-//! on `initialize`. Tool names, args, and prose are frozen - only the
-//! envelope grows. Each test owns one server process and reaps its browser.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -124,7 +118,6 @@ fn is_error(v: &Value) -> bool {
     v.get("isError").is_some()
 }
 
-/// Live `outputSchema` table for one client (`tools/list`, no browser needed).
 fn schemas_map(c: &mut Client) -> std::collections::HashMap<String, Value> {
     let listed = c.result("tools/list", json!({}));
     let mut m = std::collections::HashMap::new();
@@ -157,12 +150,6 @@ fn json_type_ok(v: &Value, t: &str) -> bool {
     }
 }
 
-/// G2b: a success `structuredContent` validates against its tool
-/// `outputSchema`. Plain object schema: every `required` key exists with the
-/// right top-level type (a `{}` property or one missing from `properties`
-/// accepts any type). `anyOf`/`oneOf` (snapshot AX/text, targets
-/// list/select): at least one branch's required keys/types hold. Optional
-/// fields are ignored.
 fn assert_required(tool: &str, sc: &Value, schema: &Value) {
     assert!(
         sc.is_object(),
@@ -229,7 +216,6 @@ fn assert_required(tool: &str, sc: &Value, schema: &Value) {
     );
 }
 
-/// No success-only keys may leak onto a tool error envelope.
 fn assert_no_success_keys(v: &Value) {
     let sc = structured(v);
     for k in [
@@ -275,7 +261,6 @@ fn finish(mut c: Client) {
     shutdown(c);
 }
 
-/// Find the ref (`@eN`) of the snapshot line containing `needle`.
 fn find_ref(snap: &str, needle: &str) -> String {
     for line in snap.lines() {
         if line.contains(needle) {
@@ -290,7 +275,6 @@ fn find_ref(snap: &str, needle: &str) -> String {
     panic!("no ref found for {needle:?} in snapshot:\n{snap}");
 }
 
-/// Refs (`@eN`) carried by the human text block, in order (node lines only).
 fn text_refs(t: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in t.lines() {
@@ -834,7 +818,6 @@ fn capabilities_invalid_caps() {
     shutdown(c);
 }
 
-/// One-shot localhost HTTP server for browser-free fetch_text (std only).
 fn serve_once(body: &'static str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind localhost");
     let port = listener.local_addr().expect("local addr").port();
@@ -1026,10 +1009,6 @@ fn success_shapes_validate_errors_clean() {
     finish(c);
 }
 
-/// G2b: the six interaction/escape-hatch tools carry explicit
-/// structured-success assertions: text parses, `structuredContent` equals
-/// the parse, the `outputSchema` required keys/types hold, no `isError` —
-/// plus an error path proving no success keys leak.
 #[test]
 fn success_interaction_tools_structured() {
     let mut c = launch_on_fixture();
@@ -1140,9 +1119,6 @@ fn success_keys_are_all_declared() {
     finish(c);
 }
 
-/// An externally started engine the TEST owns, so "the engine died" is a fact
-/// the test controls instead of a race it hopes to win. Same resolution as
-/// production (`GLADIUS_CHROMIUM`, else the versioned cache).
 struct External {
     child: Child,
     port: u16,
@@ -1211,7 +1187,7 @@ impl External {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x08000000);
         }
         let child = cmd.spawn().expect("spawn external chromium");
         let ext = External {
@@ -1358,12 +1334,6 @@ fn transport_and_js_failures_are_typed() {
     shutdown(c);
 }
 
-/// SPEC.md S3.3: the residue is reachable from exactly one place.
-///
-/// `code:"error"` survives for failures that genuinely know nothing, and the
-/// only constructor that may mint it is `ToolErr::fallback`. A new
-/// `ToolCode::Error.as_str()` anywhere in `src/` would mean a site chose the
-/// residue over the code it knew, so this counts the minting sites.
 #[test]
 fn the_error_residue_is_minted_from_one_place() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

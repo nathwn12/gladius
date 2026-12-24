@@ -1,10 +1,3 @@
-//! Phase 1: targets/targeting. A local fixture page holds a same-origin
-//! iframe, a cross-origin iframe, a dedicated `Worker`, and a registered
-//! `ServiceWorker`. `evaluate` in each realm must return that realm's own
-//! global constructor name, and `evaluate` with `target=<worker id>` must
-//! differ from the no-target call. Unknown arguments are rejected loudly on
-//! every tool. Each test owns one server process and reaps its engine.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -30,9 +23,6 @@ fn content_type(name: &str) -> &'static str {
     }
 }
 
-/// One-shot-per-connection static server for the fixture dir. Serves `/x.html`
-/// (cross-origin child) ONLY when `xonly` is set; otherwise serves everything
-/// except `/x.html`. Returns the bound port.
 fn serve_fixtures(xonly: bool) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind localhost");
     let port = listener.local_addr().expect("local addr").port();
@@ -199,7 +189,6 @@ fn finish(mut c: Client) {
     }
 }
 
-/// Evaluate and parse the `{"value": ...}` envelope (panics on tool error).
 fn ev(c: &mut Client, args: Value) -> Value {
     let r = c.call("evaluate", args);
     assert!(r.get("isError").is_none(), "evaluate ok: {r}");
@@ -237,8 +226,7 @@ fn realms_target_scoped_evaluate() {
         json!({"expression": "document.getElementById('sw-status').textContent === 'SW:registered'", "ms": 10000}),
     );
     assert!(sw.get("isError").is_none(), "sw registered: {sw}");
-    // Stabilize cross-origin iframe commit: wait for the x-frame to be
-    // listed before asserting (known race at tests/targets.rs:304).
+
     let _ = c.call(
         "wait_for",
         json!({"expression": "document.getElementById('x-frame') !== null", "ms": 10000}),
