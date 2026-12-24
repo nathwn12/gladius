@@ -94,6 +94,10 @@ No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest
 
 Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rust-toolchain.toml`, Node 22.14 or newer and npm 11.5.1 or newer. Build, format-check, lint and test with `cargo build --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-run`, then run `node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe` and `node scripts/docs-check.mjs --strict`. Full local setup, test tiers and release steps live in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Status
+
+**Experimental** — pre-release; interfaces may change.
+
 ## Links
 
 - [Issues](https://github.com/nathwn12/gladius/issues)
@@ -102,9 +106,3 @@ Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rus
 - [Contributing](CONTRIBUTING.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 - [MIT](LICENSE)
-
-## License
-
-Released under the MIT License. See [LICENSE](LICENSE) for the full text.
-
-Status: experimental; interfaces may change.
