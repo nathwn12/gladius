@@ -5626,3 +5626,56 @@ mod tests {
         assert!(cfg.max_message_size.unwrap() >= MAX_CLIP_PIXELS_BYTES_EQUIV);
     }
 }
+
+#[cfg(test)]
+mod tear_pass1 {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn decide_coord_mode_within_tolerance_contract() {
+        property(
+            (
+                gens::i64_range(-20..=20),
+                gens::i64_range(-20..=20),
+                gens::i64_range(-20..=20),
+                gens::i64_range(-20..=20),
+                gens::i64_range(-20..=20),
+                gens::i64_range(-20..=20),
+                gens::u64_range(0..=10),
+            ),
+            |_cx, (bx, by, cx2, cy, sx, sy, tol)| {
+                let border = (bx as f64, by as f64);
+                let content = (cx2 as f64, cy as f64);
+                let scroll = (sx as f64, sy as f64);
+                let tol = tol as f64;
+                let dist =
+                    |point: (f64, f64)| (border.0 - point.0).abs().max((border.1 - point.1).abs());
+                let d_viewport = dist((content.0 - scroll.0, content.1 - scroll.1));
+                let d_doc = dist(content);
+                let within_viewport = d_viewport <= tol;
+                let within_doc = d_doc <= tol;
+                prop_assert!(
+                    within_viewport != within_doc
+                        || decide_coord_mode(border, content, scroll, tol).is_err(),
+                    "both-or-neither within tolerance must be ambiguous"
+                );
+                match decide_coord_mode(border, content, scroll, tol) {
+                    Ok(CoordMode::Viewport) => {
+                        prop_assert!(within_viewport && !within_doc);
+                    }
+                    Ok(CoordMode::Document) => {
+                        prop_assert!(within_doc && !within_viewport);
+                    }
+                    Err(_) => {
+                        prop_assert!(
+                            within_viewport == within_doc,
+                            "exactly one candidate within tolerance must decide"
+                        );
+                    }
+                }
+            },
+        )
+        .check();
+    }
+}
