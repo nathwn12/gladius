@@ -17,3 +17,4 @@ __pycache__/
 *.p12
 credentials*
 *.secret
+.tear-failures/
