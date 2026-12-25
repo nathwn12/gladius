@@ -19,6 +19,7 @@ jobs:
   build:
     # Pinned image: the required gate must not drift with a runner rollout.
     runs-on: windows-2022
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -81,6 +82,8 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-1.88.0-
       # Gates (cheapest first). Formatting, lint at deny-warnings, then a
       # debug-profile compile so a link/codegen break still fails the merge
       # without paying for a release build.
@@ -135,6 +138,8 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test-compile-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-test-compile-${{ runner.os }}-1.88.0-
       - name: compile test targets
         if: steps.scope.outputs.code == 'true'
         run: cargo test --locked --no-run
@@ -187,6 +192,8 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-test-${{ runner.os }}-1.88.0-
       # Keyed on the pin itself, never on a date: the version string below plus
       # the manifest hash. The script re-verifies every file hash on reuse and
       # refuses on mismatch, so a restored dir cannot smuggle in a wrong browser.

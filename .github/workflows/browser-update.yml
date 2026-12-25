@@ -27,10 +27,14 @@ on:
 permissions:
   contents: write
   pull-requests: write
+concurrency:
+  group: browser-update
+  cancel-in-progress: true
 jobs:
   bump:
     name: check Stable and propose bump PR
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
