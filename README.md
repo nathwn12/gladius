@@ -4,9 +4,28 @@
 
 <h1 align="center">Gladius Flash</h1>
 
+<p align="center"><strong>Give an AI agent a headless browser over MCP/CDP — test, screenshot, and check layout with no Node or Playwright in the runtime.</strong></p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/gladius-mcp"><img src="https://img.shields.io/npm/v/gladius-mcp" alt="npm version"></a>
+  <a href="https://github.com/nathwn12/gladius/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/gladius/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
+  <img src="https://img.shields.io/badge/tools-14-brightgreen" alt="14 tools">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+</p>
+
+**[Quick Start](#quick-start) · [Use it](#use-it) · [Tools](#tools) · [Compatibility](#compatibility) · [Configure it](#configure-it) · [Requirements](#requirements) · [Development](#development) · [License](#license)**
+
 Gladius Flash is a small stdio MCP server that gives an agent a real headless browser over CDP. It ships 14 typed tools — navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, and close — backed by one pinned Chromium build. It runs headless on Windows x64; use `GLADIUS_CDP_URL` to drive a browser you already run.
 
-## Install
+| Problem | Gladius Flash |
+| --- | --- |
+| Browser tests need a Node + Playwright stack in the agent runtime | **One Rust binary over stdio** — no Node or Playwright in the runtime (Node only launches it via `npx`) |
+| Screenshots you cannot trust or reproduce | **Deterministic capture** — file path, byte count, and checksum on every shot |
+| Layout breaks found by eyeballing pixels | **Measured geometry** — `layout` / `assert_layout` report boxes, overflow, and overlaps with no pixels at all |
+
+## Quick Start
 
 Add the server with the official OpenCode command and restart the client:
 
@@ -50,20 +69,22 @@ const shot = await screenshot({ deterministic: true });
 
 Fourteen tools, each with a versioned output schema and typed annotations. Every failure returns a typed code beside the prose.
 
-- `navigate` — navigate the active page to a URL
-- `snapshot` — accessibility tree with stable `@eN` refs, pageable by offset, with optional filter/role presentation narrowing (refs never renumbered)
-- `click` — click by CSS selector or `@eN` ref, optional compact confirm reply
-- `type` — type into an element by CSS selector or `@eN` ref, optional compact confirm reply
-- `evaluate` — run a JS expression in the page and await promises
-- `wait_for` — wait for a selector, text, expression, delay, or network idle, or one `@eN` ref's visible/hidden/gone/enabled/disabled condition
-- `targets` — list CDP targets and frame ids, or select a page target
-- `network` — captured requests and responses (ring cap 500)
-- `console` — buffered console messages and exceptions (ring cap 200)
-- `fetch_text` — plain HTTP fetch with HTML stripped to text, no browser
-- `layout` — measured boxes, visibility, overflow and overlaps, no pixels
-- `assert_layout` — geometry assertions for refs or selectors
-- `screenshot` — write a capture to a file; returns path, bytes and checksum; element/clip capture one bounded region
-- `close` — shut down the owned browser or detach from an attached engine
+| Tool | What it does |
+| --- | --- |
+| `navigate` | Navigate the active page to a URL |
+| `snapshot` | Accessibility tree with stable `@eN` refs, pageable by offset, with optional filter/role presentation narrowing (refs never renumbered) |
+| `click` | Click by CSS selector or `@eN` ref, optional compact confirm reply |
+| `type` | Type into an element by CSS selector or `@eN` ref, optional compact confirm reply |
+| `evaluate` | Run a JS expression in the page and await promises |
+| `wait_for` | Wait for a selector, text, expression, delay, or network idle, or one `@eN` ref's visible/hidden/gone/enabled/disabled condition |
+| `targets` | List CDP targets and frame ids, or select a page target |
+| `network` | Captured requests and responses (ring cap 500) |
+| `console` | Buffered console messages and exceptions (ring cap 200) |
+| `fetch_text` | Plain HTTP fetch with HTML stripped to text, no browser |
+| `layout` | Measured boxes, visibility, overflow and overlaps, no pixels |
+| `assert_layout` | Geometry assertions for refs or selectors |
+| `screenshot` | Write a capture to a file; returns path, bytes and checksum; element/clip capture one bounded region |
+| `close` | Shut down the owned browser or detach from an attached engine |
 
 Every argument, option and typed error: [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -97,6 +118,10 @@ Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rus
 ## Status
 
 **Experimental** — pre-release; interfaces may change.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Links
 
