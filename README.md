@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-<p align="center">[Quick Start](#quick-start) · [Use it](#use-it) · [Tools](#tools) · [Compatibility](#compatibility) · [Configure it](#configure-it) · [Requirements](#requirements) · [Development](#development) · [License](#license)]</p>
+<p align="center"><a href="#quick-start">Quick Start</a> · <a href="#use-it">Use it</a> · <a href="#tools">Tools</a> · <a href="#compatibility">Compatibility</a> · <a href="#configure-it">Configure it</a> · <a href="#requirements">Requirements</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
 
 Gladius Flash is a small stdio MCP server that gives an agent a real headless browser over CDP. It ships 14 typed tools — navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, and close — backed by one pinned Chromium build. It runs headless on Windows x64; use `GLADIUS_CDP_URL` to drive a browser you already run.
 
