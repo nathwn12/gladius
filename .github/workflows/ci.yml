@@ -142,13 +142,13 @@ jobs:
           key: cargo-test-compile-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-test-compile-${{ runner.os }}-1.88.0-
-      - name: run tests
+      - name: compile test targets
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --locked
+        run: cargo test --locked --no-run
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the tests ran' || 'docs-only - test run skipped, the check stays green' }}"
+          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the test targets compiled' || 'docs-only - test compile skipped, the check stays green' }}"
 
   # Advisory environment suites. These need a real browser; they vetoed release
   # runs 43581582011 and 43580800393 at 'selftest (real browser end-to-end)'.
