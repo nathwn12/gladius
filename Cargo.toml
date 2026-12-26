@@ -31,7 +31,7 @@ tempfile = "3"
 tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 incremental = true
 opt-level = 0
 
@@ -39,6 +39,19 @@ opt-level = 0
 inherits = "dev"
 
 [profile.release]
+lto = false
+codegen-units = 32
+incremental = true
+opt-level = 3
 strip = "symbols"
+debug = 0
+
+[profile.dist]
+inherits = "release"
 opt-level = "z"
+codegen-units = 16
+incremental = false
+lto = false
+strip = "symbols"
+debug = 0
 

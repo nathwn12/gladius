@@ -41,7 +41,7 @@ try {
   gate("fmt", () => run("cargo", ["fmt", "--check"]));
   gate("clippy", () => run("cargo", ["clippy", "--all-targets", "--locked", "--", "-D", "warnings"]));
   gate("browser", () => run("pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/fetch-chromium.ps1"]));
-  gate("build", () => run("cargo", ["build", "--release", "--locked"]));
+  gate("build", () => run("cargo", ["build", "--profile", "dist", "--locked"]));
   // Browser-dependent suites are advisory PR jobs in ci.yml, never release
   // gates: see release runs 43581582011 and 43580800393 for the selftest veto.
   gate("test", () => {
@@ -63,7 +63,7 @@ try {
   const stage = path.join(work, "runtime");
   fs.mkdirSync(path.join(stage, "THIRD-PARTY-LICENSES"), { recursive: true });
   for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.md", "README.md"]) fs.copyFileSync(file, path.join(stage, file));
-  fs.copyFileSync("target/release/gladius.exe", path.join(stage, "gladius.exe"));
+  fs.copyFileSync("target/dist/gladius.exe", path.join(stage, "gladius.exe"));
   fs.copyFileSync(path.join(cache, browser.root, "LICENSE.headless_shell"), path.join(stage, "THIRD-PARTY-LICENSES/LICENSE.headless_shell"));
   assembleRuntime(stage, path.join(out, bundle));
   const archive = read(path.join(out, bundle));
@@ -72,7 +72,7 @@ try {
   // (the Releases page is empty, so it may 404), never written by this lane;
   // current versions provision solely from the bundled zip.
   manifest.runtime.archive = { name: bundle, size: archive.length, sha256: sha256(archive) };
-  const server = read("target/release/gladius.exe");
+  const server = read("target/dist/gladius.exe");
   manifest.runtime.server.sha256 = sha256(server);
   manifest.runtime.server.size = server.length;
   fs.writeFileSync(path.join(out, "engine-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);

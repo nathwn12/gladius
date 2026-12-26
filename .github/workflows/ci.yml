@@ -15,6 +15,8 @@ concurrency:
   # `main` would kill the run that was testing the code, and its own run skips
   # the suite and goes green for a `main` nobody tested. PR runs keep it.
   cancel-in-progress: ${{ github.event_name != 'push' }}
+env:
+  CARGO_BUILD_JOBS: '4'
 jobs:
   build:
     # Pinned image: the required gate must not drift with a runner rollout.
@@ -140,13 +142,13 @@ jobs:
           key: cargo-test-compile-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-test-compile-${{ runner.os }}-1.88.0-
-      - name: compile test targets
+      - name: run tests
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --locked --no-run
+        run: cargo test --locked
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the test targets compiled' || 'docs-only - test compile skipped, the check stays green' }}"
+          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the tests ran' || 'docs-only - test run skipped, the check stays green' }}"
 
   # Advisory environment suites. These need a real browser; they vetoed release
   # runs 43581582011 and 43580800393 at 'selftest (real browser end-to-end)'.
@@ -245,19 +247,11 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts\fetch-chromium.ps1
-      - name: cargo test
-        id: cargo_test
-        if: steps.scope.outputs.code == 'true'
-        continue-on-error: true
-        run: cargo test --locked
-      - name: build release for advisory suites
-        if: steps.scope.outputs.code == 'true'
-        run: cargo build --release --locked --features selftest
-      - name: cargo test release
+      - name: cargo test release (builds the selftest binary)
         id: cargo_test_release
         if: steps.scope.outputs.code == 'true'
         continue-on-error: true
-        run: cargo test --release --locked
+        run: cargo test --release --locked --features selftest
       - name: selftest (real browser end-to-end)
         id: selftest
         if: steps.scope.outputs.code == 'true'
@@ -272,15 +266,13 @@ jobs:
         shell: bash
         env:
           CODE: ${{ steps.scope.outputs.code }}
-          DEBUG_OUTCOME: ${{ steps.cargo_test.outcome }}
           RELEASE_OUTCOME: ${{ steps.cargo_test_release.outcome }}
           SELFTEST_OUTCOME: ${{ steps.selftest.outcome }}
         run: |
           {
             echo '### Advisory environment suites (not a release gate)'
             echo 'These need a real browser. The commands are byte-identical to the ones removed from scripts/prepare-release.mjs; failures are reported, never enforced.'
-            echo "- cargo test --locked: ${DEBUG_OUTCOME:-skipped}"
-            echo "- cargo test --release --locked: ${RELEASE_OUTCOME:-skipped}"
+            echo "- cargo test --release --locked --features selftest: ${RELEASE_OUTCOME:-skipped}"
             echo "- target\release\gladius.exe selftest: ${SELFTEST_OUTCOME:-skipped}"
             echo "Code changed: ${CODE}. env-suites is advisory (not a required context); publishing never waits on this job."
           } >> "$GITHUB_STEP_SUMMARY"

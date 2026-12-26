@@ -2,12 +2,10 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/index");
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
         println!("cargo:rerun-if-changed=.git/{reference}");
     }
     println!("cargo:rerun-if-changed=.git/packed-refs");
-    println!("cargo:rerun-if-changed=src");
 
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let dirty = git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
