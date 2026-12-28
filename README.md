@@ -69,22 +69,20 @@ const shot = await screenshot({ deterministic: true });
 
 Fourteen tools, each with a versioned output schema and typed annotations. Every failure returns a typed code beside the prose.
 
-| Tool | What it does |
-| --- | --- |
-| `navigate` | Navigate the active page to a URL |
-| `snapshot` | Accessibility tree with stable `@eN` refs, pageable by offset, with optional filter/role presentation narrowing (refs never renumbered) |
-| `click` | Click by CSS selector or `@eN` ref, optional compact confirm reply |
-| `type` | Type into an element by CSS selector or `@eN` ref, optional compact confirm reply |
-| `evaluate` | Run a JS expression in the page and await promises |
-| `wait_for` | Wait for a selector, text, expression, delay, or network idle, or one `@eN` ref's visible/hidden/gone/enabled/disabled condition |
-| `targets` | List CDP targets and frame ids, or select a page target |
-| `network` | Captured requests and responses (ring cap 500) |
-| `console` | Buffered console messages and exceptions (ring cap 200) |
-| `fetch_text` | Plain HTTP fetch with HTML stripped to text, no browser |
-| `layout` | Measured boxes, visibility, overflow and overlaps, no pixels |
-| `assert_layout` | Geometry assertions for refs or selectors |
-| `screenshot` | Write a capture to a file; returns path, bytes and checksum; element/clip capture one bounded region |
-| `close` | Shut down the owned browser or detach from an attached engine |
+- `navigate` — Navigate the active page to a URL
+- `snapshot` — Accessibility tree with stable `@eN` refs, pageable by offset, with optional filter/role presentation narrowing (refs never renumbered)
+- `click` — Click by CSS selector or `@eN` ref, optional compact confirm reply
+- `type` — Type into an element by CSS selector or `@eN` ref, optional compact confirm reply
+- `evaluate` — Run a JS expression in the page and await promises
+- `wait_for` — Wait for a selector, text, expression, delay, or network idle, or one `@eN` ref's visible/hidden/gone/enabled/disabled condition
+- `targets` — List CDP targets and frame ids, or select a page target
+- `network` — Captured requests and responses (ring cap 500)
+- `console` — Buffered console messages and exceptions (ring cap 200)
+- `fetch_text` — Plain HTTP fetch with HTML stripped to text, no browser
+- `layout` — Measured boxes, visibility, overflow and overlaps, no pixels
+- `assert_layout` — Geometry assertions for refs or selectors
+- `screenshot` — Write a capture to a file; returns path, bytes and checksum; element/clip capture one bounded region
+- `close` — Shut down the owned browser or detach from an attached engine
 
 Every argument, option and typed error: [docs/GUIDE.md](docs/GUIDE.md).
 
