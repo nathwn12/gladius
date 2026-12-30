@@ -17,7 +17,7 @@
 
 <p align="center"><a href="#quick-start">Quick Start</a> · <a href="#use-it">Use it</a> · <a href="#tools">Tools</a> · <a href="#compatibility">Compatibility</a> · <a href="#configure-it">Configure it</a> · <a href="#requirements">Requirements</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
 
-Gladius Flash is a small stdio MCP server that gives an agent a real headless browser over CDP. It ships 14 typed tools — navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, and close — backed by one pinned Chromium build. It runs headless on Windows x64; use `GLADIUS_CDP_URL` to drive a browser you already run.
+Gladius Flash is a small stdio MCP server that gives an agent a real headless browser over CDP. It ships 14 typed tools — navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, and close — backed by two pinned Chrome-for-Testing engines: the headless shell (default, headless-only) and opt-in full Chromium for headless or headed runs. It runs headless by default on Windows x64; pass `--engine chromium --headed` (or set `GLADIUS_ENGINE=chromium` and `GLADIUS_HEADED=1`) for a visible full Chromium window, or use `GLADIUS_CDP_URL` to drive a browser you already run.
 
 | Problem | Gladius Flash |
 | --- | --- |
@@ -88,7 +88,7 @@ Every argument, option and typed error: [docs/GUIDE.md](docs/GUIDE.md).
 
 ## Compatibility
 
-Modern clients use MCP protocol 2026-07-28; legacy clients keep working through `initialize` at 2025-11-25 and 2025-06-18. Headless only: Gladius Flash never opens a visible window. To watch a real browser, start your own and attach with `GLADIUS_CDP_URL`.
+Modern clients use MCP protocol 2026-07-28; legacy clients keep working through `initialize` at 2025-11-25 and 2025-06-18. The default `shell` engine is headless-only and opens no window. Full Chromium (`--engine chromium`, or `GLADIUS_ENGINE=chromium`) is headless by default and headed only when explicitly requested with `--headed` or `GLADIUS_HEADED=1`; requesting headed with the shell engine is refused with a typed `invalid_args` error before any browser is resolved or spawned. Attach with `GLADIUS_CDP_URL` is unchanged: gladius launches nothing and `close` only detaches.
 
 ## Configure it
 
@@ -96,8 +96,10 @@ No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `GLADIUS_CDP_URL` | unset | Attach to an engine you already run instead of launching one; `close` detaches and never kills it. |
-| `GLADIUS_CHROMIUM` | unset | Absolute path to your own `chrome-headless-shell`; browser provisioning is skipped entirely. |
+| `GLADIUS_CDP_URL` | unset | Attach to an engine you already run instead of launching one; browser provisioning is skipped, `close` detaches and never kills it. |
+| `GLADIUS_ENGINE` | `shell` (or `chromium` when headed) | Owned engine: `shell` (headless-only `chrome-headless-shell`) or `chromium` (full Chromium, headless or headed). CLI `--engine` does the same. |
+| `GLADIUS_HEADED` | unset | Truthy runs full Chromium with a visible window; implies `chromium` unless `shell` was explicitly requested, which is refused. CLI `--headed` does the same. |
+| `GLADIUS_CHROMIUM` | unset | Absolute path to your own browser binary matching the selected engine (`chrome-headless-shell.exe` for `shell`, `chrome-win64/chrome.exe` for `chromium`); browser provisioning is skipped entirely. |
 | `GLADIUS_SCREENSHOT_DIR` | per-user cache, under `gladius/screenshots` | Root for default screenshot files (paths passed to `screenshot` are used as given). |
 | `GLADIUS_TOOL_BUDGET_MS` | `90000` | Budget for one tool call; a per-call `_budgetMs` overrides it. |
 | `GLADIUS_STARTUP_TIMEOUT_SECS` | `30` | Deadline for the owned-engine readiness poll. |
@@ -111,7 +113,7 @@ No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest
 
 ## Development
 
-Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rust-toolchain.toml`, Node 22.14 or newer and npm 11.5.1 or newer. Build, format-check, lint and test with `cargo build --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-run`, then run `node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe` and `node scripts/docs-check.mjs --strict`. Full local setup, test tiers and release steps live in [CONTRIBUTING.md](CONTRIBUTING.md).
+Clone the repo on Windows with PowerShell 7, the pinned Rust toolchain from `rust-toolchain.toml`, Node 22.14 or newer and npm 11.5.1 or newer. Build, format-check, lint and test with `cargo build --locked`, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --bin gladius --test no_console_flash --test claims`, then run `node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe` and `node scripts/docs-check.mjs --strict`. Full local setup, test tiers and release steps live in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status
 

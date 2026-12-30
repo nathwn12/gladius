@@ -30,11 +30,15 @@ refuses and writes nothing.
 | Artifact | Source | Cache location |
 | --- | --- | --- |
 | Server runtime bundle | the runtime zip bundled inside this npm tarball under `bin/` (npm is the release and the only supported source; no GitHub Release page exists). Pre-bundle versions are legacy and unsupported: their manifest URL points at an empty Releases page and may 404. | `%LOCALAPPDATA%\gladius\engine\<serverVersion>-<bundleSha8>\` |
-| `chrome-headless-shell` `156.0.8078.80` | Google's Chrome-for-Testing endpoint (~120 MB) | `%LOCALAPPDATA%\gladius\chromium\<version>-<zipSha8>\` |
+| `chrome-headless-shell` `156.0.8078.80` (default `shell`) | Google's Chrome-for-Testing endpoint (~120 MB) | `%LOCALAPPDATA%\gladius\chromium\<version>-<zipSha8>\` (`156.0.8078.80-10a77466`) |
+| full Chromium `chrome-win64` `156.0.8078.80` (opt-in `chromium`, headless/headed) | Google's Chrome-for-Testing endpoint (~198 MB) | `%LOCALAPPDATA%\gladius\chromium\<version>-<zipSha8>\` (`156.0.8078.80-16edb57d`) |
 
-Both are reused on later runs and re-verified each time. `--doctor` and
-`--print-manifest` only print the resolved paths and exit 0 - they perform no
-network access and provision nothing.
+Only the selected browser engine is provisioned: the default `shell` run never fetches
+full Chromium; `--engine chromium` (or headed mode) fetches `fullChromium` instead.
+`GLADIUS_CDP_URL` attach and an explicit `GLADIUS_CHROMIUM` skip browser provisioning
+entirely. All caches are reused on later runs and re-verified each time. `--doctor` and
+`--print-manifest` print both pinned engines, the selected engine and the resolved
+paths, and exit 0 - they perform no network access and provision nothing.
 
 The browser is never redistributed: our own manifest is the integrity root,
 because the Chrome-for-Testing endpoints publish no hashes. Pin record:
@@ -46,16 +50,21 @@ The server starts no process until a tool actually needs the browser, so the
 MCP `initialize` handshake never pays launch cost.
 
 1. Resolve the engine: `GLADIUS_CDP_URL` to **attach** to an endpoint you
-   started, otherwise the owned pinned `chrome-headless-shell` (an explicit
-   `GLADIUS_CHROMIUM` path wins over the cache).
-2. Create one fresh private profile directory, then spawn
-   `chrome-headless-shell --headless --remote-debugging-port=<free>
-   --user-data-dir=<private> --no-first-run --no-default-browser-check
+   started, otherwise the owned engine selected by `--engine`/`GLADIUS_ENGINE`
+   (`shell` default, headless-only; `chromium` full Chromium, headless by
+   default and headed only when `--headed`/`GLADIUS_HEADED` is explicitly set).
+   An explicit `GLADIUS_CHROMIUM` path wins over the cache but must match the
+   selected engine and mode; mismatch is a typed `invalid_args` error before
+   spawn. `shell` + headed is refused with `invalid_args`.
+2. Create one fresh private profile directory, then spawn the selected pinned
+   exe with `--remote-debugging-port=<free> --user-data-dir=<private>
+   --no-first-run --no-default-browser-check
    --disable-backgrounding-occluded-windows --disable-renderer-backgrounding
    --disable-background-timer-throttling --remote-allow-origins=<port> about:blank`,
-   with `CREATE_NO_WINDOW`, and poll `GET /json/version` for
-   `webSocketDebuggerUrl` (30 s deadline, `GLADIUS_STARTUP_TIMEOUT_SECS`
-   overrides it).
+   adding `--headless` for the shell and for headless full Chromium and omitting
+   it only for explicitly headed full Chromium. Spawn uses `CREATE_NO_WINDOW`; poll
+   `GET /json/version` for `webSocketDebuggerUrl` (30 s deadline,
+   `GLADIUS_STARTUP_TIMEOUT_SECS` overrides it).
 3. Connect over CDP, open a page, run the call, and keep the browser warm for
    the rest of the session.
 
@@ -88,7 +97,9 @@ part only when `inline: true`. Everything else is `text`. `initialize` reports
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| *(none)* | - | Provision the pinned runtime plus browser on first run, then serve MCP over stdio. |
+| *(none)* | - | Provision the pinned runtime plus the selected browser engine on first run, then serve MCP over stdio. |
+| `--engine <name>` | `shell` | Owned engine: `shell` (default, headless-only `chrome-headless-shell`) or `chromium` (full Chromium, headless or headed). Also `--engine=<name>`. |
+| `--headed` | off | Run full Chromium with a visible window. Implies `--engine chromium`; `--engine shell --headed` is refused before provisioning. |
 | `--doctor` | off | Print the pinned manifest and resolved cache paths, exit 0, no network. |
 | `--print-manifest` | off | Alias of `--doctor`. |
 | `--version` | off | Print the launcher version, exit 0, no network. |
@@ -98,23 +109,26 @@ Any other flag prints usage and exits 2.
 
 ### Server subcommands
 
-`gladius [mcp|selftest|--version]`. `mcp` is the default (no argument). The
-launcher always invokes `mcp`; the other two are for local diagnosis. A headed
-request (`--headed`, or `GLADIUS_HEADED` truthy) fails closed with an explicit
-unsupported error and a pointer to `GLADIUS_CDP_URL`.
+`gladius [mcp [--engine shell|chromium] [--headed]|selftest|--version]`. `mcp` is
+the default (no argument). The launcher always invokes `mcp` and forwards the
+selected engine/headed flags; `selftest` and `--version` are local diagnosis.
+`--engine` accepts `shell` or `chromium`; `--headed` selects full Chromium
+headed. `shell` + headed, an unknown flag, or an unknown engine value is a typed
+`invalid_args` error and exits 2 before anything resolves or spawns.
 
 ### Environment variables
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `GLADIUS_CHROMIUM` | unset | Absolute path to your own `chrome-headless-shell` binary. When set and non-blank it wins, and browser provisioning is skipped entirely. Must be a file. |
+| `GLADIUS_ENGINE` | `shell` (headed implies `chromium`) | Owned engine: `shell` (aliases `headless-shell`, `headless`) or `chromium` (aliases `chrome`, `full`), case-insensitive. An unknown value is a typed `invalid_args` error. |
+| `GLADIUS_CHROMIUM` | unset | Absolute path to your own browser binary matching the selected engine: `chrome-headless-shell.exe` for `shell`, `chrome-win64/chrome.exe` for `chromium`. When set and non-blank it wins over the cache, and browser provisioning is skipped entirely. Must be a file; shell+headed, engine/kind mismatch, and unknown names are typed `invalid_args` errors before spawn. |
 | `GLADIUS_ENGINE_CACHE` | `%LOCALAPPDATA%` | Root for the runtime cache; the versioned `<serverVersion>-<bundleSha8>` folder lives under it. |
 | `GLADIUS_CHROMIUM_CACHE` | `%LOCALAPPDATA%` | Root for the browser cache; the versioned `<version>-<zipSha8>` folder lives under it. |
 | `GLADIUS_ENGINE_BUNDLE` | unset | Path to a local runtime zip that overrides the zip bundled under `bin/`; verify and extract it instead. Pre-publish diagnostics only; size and sha256 are still checked. |
 | `GLADIUS_MCP_ALLOW_NON_WINDOWS` | unset | Set to `1` to bypass the Windows-only gate for diagnostics. The server runtime still runs on Windows x64 only. |
 | `GLADIUS_EXPECTED_VERSION` | set by launcher | The version the launcher expects. A mismatch makes the server refuse to serve rather than run a mixed pair. Do not set it by hand. |
 | `GLADIUS_CDP_URL` | unset | Attach to an engine you already run instead of launching one. `ws://`/`wss://` connects directly; `http://`/`https://` resolves via `GET <base>/json/version`. That engine is yours: `close` detaches and never kills. |
-| `GLADIUS_HEADED` | unset | Truthy refuses the launch - there is no headed code path. Use `GLADIUS_CDP_URL` for a visible browser. |
+| `GLADIUS_HEADED` | unset | Truthy (`1`/`true`/`yes`/`on`, or anything except empty/`0`/`false`/`no`/`off`) runs full Chromium with a visible window; implies `chromium` unless `shell` was named, which is refused with `invalid_args`. Default is headless. |
 | `GLADIUS_BACKEND_CAPS` | `render` | `render` or `dom-only`. `dom-only` declares no rendering pipeline: `screenshot` refuses with `capability_gated` / `dom_only` instead of returning a fake image. Any other value is an error. |
 | `GLADIUS_TOOL_BUDGET_MS` | `90000` | Total budget for one `tools/call`, in milliseconds. A per-call `_budgetMs` argument (`2000`..`600000`) overrides it. |
 | `GLADIUS_STARTUP_TIMEOUT_SECS` | `30` | Deadline for the owned-engine readiness poll, in seconds. |
@@ -268,13 +282,13 @@ server. The selector grammar is deliberately tiny; anything fancier goes through
 | `shadow_closed` / `unreachable` | The element lives inside a **closed** shadow root: it exists, but no selector can see into a closed root, so `document.querySelector` cannot match it and `layout` cannot measure it. | Take the `@eN` ref from `snapshot` and use that: the accessibility tree does cross a closed root, and the ref resolves through a backend node id, so `click`/`type`/`assert_layout` all work with it. |
 | `not_editable` | `type` hit a file/date-like or non-editable node. | Choose an editable text target. There is no `upload` tool for file inputs. Use `evaluate` script-level only for exotic editors. |
 | `capability_gated` / `dom_only` on `screenshot` | `GLADIUS_BACKEND_CAPS=dom-only` is set. | Unset it to get the `render` pipeline back. |
-| `headed mode is not supported` | `--headed` or `GLADIUS_HEADED` was set. | Start your own browser and attach with `GLADIUS_CDP_URL`; gladius never owns a visible window. |
+| `headed` + `shell` refused (`invalid_args`) | `--headed`/`GLADIUS_HEADED` was combined with `--engine shell`/`GLADIUS_ENGINE=shell`. | Use `--engine chromium --headed` (or unset the engine so headed implies full Chromium). |
 | `timeout` from `navigate` or `wait_for` | The load or the predicate never settled (15 s cap on `wait_for`). | Poll with `wait_for`, or read `network` and `console` to see what stalled. |
 | `timeout` / `budget_exceeded` | The call ran past its total budget (90 s by default) - a wedged renderer or a page that never settles. The call is stopped and the execution lock is released, so the next call runs. | Raise `_budgetMs` (2000..600000) for a call that legitimately needs longer, or read `network`/`console` to see what stalled. |
 | `cancelled` / `client_cancelled` | You sent `notifications/cancelled` for that call, so it stopped. The answer arrives immediately; the page's overrides are restored behind it. | Nothing is retried. Re-issue the call if you still want it. |
 | `engine_dead` | The engine connection died: `respawn_failed` means the owned browser did not come back from its single automatic relaunch; `transport` means the socket closed (an engine you attached with `GLADIUS_CDP_URL` is never gladius's to restart). A CDP send timeout marks the connection dead (shared.dead), so subsequent calls surface typed `engine_dead`/recover rather than retrying blindly. | Call `close` and retry - the next call launches a fresh engine. For an attached engine, start yours again first. |
 | `js_error` | The page's own JavaScript failed the call: `thrown` means the expression threw (the prose carries the exception), `undefined_result` means it evaluated to `undefined` where a value was required. | Fix the expression - this is your page's code, not the engine's. An explicit `null` is a value and is not an error. |
-| Engine readiness never arrives | Spawn worked but `/json/version` stayed silent past the 30 s deadline. | Raise `GLADIUS_STARTUP_TIMEOUT_SECS` on a slow machine; otherwise check `GLADIUS_CHROMIUM` points at a real `chrome-headless-shell` binary, not full Chrome. |
+| Engine readiness never arrives | Spawn worked but `/json/version` stayed silent past the 30 s deadline. | Raise `GLADIUS_STARTUP_TIMEOUT_SECS` on a slow machine; otherwise check `GLADIUS_CHROMIUM` matches the selected engine (`chrome-headless-shell` for `shell`, `chrome-win64\chrome.exe` for `chromium`), or re-run `scripts/fetch-chromium.ps1 -Engine shell|chromium`. |
 | `--help` exits 2 | An unknown flag was passed. | Only `--doctor`, `--print-manifest`, `--version`, `--help` and `-h` exist. |
 
 Server logs go to STDERR. If a client shows nothing, check its MCP server log
@@ -286,9 +300,12 @@ rather than the chat - STDOUT belongs to the protocol.
 
 - **Windows x64 only.** No other platform runs the server runtime.
 - **Chromium-family only.** No Firefox, no WebKit, no multi-browser support.
-- **Headless only, by owner decision.** There is no headed code path and none is
-  planned; the `chrome-headless-shell` artifact cannot go headed at all. The
-  visible path is an explicit attach to an engine you own.
+- **Default is headless-only; headed is opt-in.** The default `shell` engine is
+  `chrome-headless-shell`, which cannot go headed at all. A visible owned window
+  exists only when full Chromium is selected and headed is explicitly requested
+  (`--engine chromium --headed` or `GLADIUS_HEADED=1`); shell + headed is refused
+  before launch. External attach (`GLADIUS_CDP_URL`) is unchanged. Full decision
+  record: [`HEADED-MODE.md`](HEADED-MODE.md).
 - **No OS input, ever.** Everything rides CDP: no cursor, no keyboard injection,
   no focus stealing, no window to raise. This is a guarantee, not a setting.
 - **No attribute-based refs.** Refs are backend node ids; no snapshot mode stamps `data-gladius-ref` into the page.
@@ -320,5 +337,5 @@ rather than the chat - STDOUT belongs to the protocol.
 
 Architecture, budgets and the frozen tool contract:
 [`ARCHITECTURE.md`](ARCHITECTURE.md). Engine launch contract:
-[`ENGINE.md`](ENGINE.md). Headless-only decision:
+[`ENGINE.md`](ENGINE.md). Headed-mode decision:
 [`HEADED-MODE.md`](HEADED-MODE.md).

@@ -113,9 +113,26 @@ export function verifyReceipt(dir, expected) {
   return r;
 }
 
+export function verifyEngineRecords(manifest, source) {
+  need(manifest && source, "engine manifest or pin source missing");
+  const pins = {};
+  for (const [key, engine] of [["browser", "shell"], ["fullChromium", "chromium"]]) {
+    need(source[key] && typeof source[key] === "object", `pin source missing ${key}`);
+    need(manifest[key] !== undefined, `packaged ${key} pin missing`);
+    need(JSON.stringify(manifest[key]) === JSON.stringify(source[key]), `packaged ${key} pin drift`);
+    pins[engine] = {
+      version: source[key].version,
+      exe: source[key].exe,
+      root: source[key].root,
+      sha256: source[key].asset.sha256,
+    };
+  }
+  return pins;
+}
+
 export function releaseNotes(version, hash) {
   const asset = `gladius-v${version}-windows-x86_64.zip`;
-  return `gladius ${version}\n\nGladius provides headless browser tools over MCP.\n\nInstall: npx gladius-mcp@${version} (npm is the release; no GitHub Release page). This version's tarball bundles ${asset}.\nSHA-256: ${hash} (${asset}, bundled under bin/)\n`;
+  return `gladius ${version}\n\nGladius provides headless and headed browser tools over MCP using two pinned Chrome-for-Testing engines: chrome-headless-shell (default, headless-only) and full Chromium (opt-in, headless or headed). Neither browser is bundled.\n\nInstall: npx gladius-mcp@${version} (npm is the release; no GitHub Release page). This version's tarball bundles ${asset}.\nSHA-256: ${hash} (${asset}, bundled under bin/)\n`;
 }
 
 export function verifyArtifacts(dir, r) {
@@ -135,8 +152,8 @@ export function verifyArtifacts(dir, r) {
   need(manifest.runtime.archive.name === runtime.name && manifest.runtime.archive.size === runtime.size && manifest.runtime.archive.sha256 === runtime.sha256, "manifest archive mismatch");
   const bundled = packed(`package/bin/${runtime.name}`);
   need(Buffer.isBuffer(bundled) && bundled.length === runtime.size && sha256(bundled) === runtime.sha256, "bundled runtime zip missing from npm tarball or byte mismatch");
-  const browser = JSON.parse(readFileSync(new URL("./chromium-manifest.json", import.meta.url))).browser;
-  need(JSON.stringify(manifest.browser) === JSON.stringify(browser), "packaged browser pin drift");
+  const sourcePins = JSON.parse(readFileSync(new URL("./chromium-manifest.json", import.meta.url)));
+  verifyEngineRecords(manifest, sourcePins);
   const members = tar(runtime.name, ["-tf"]).toString().trim().split(/\r?\n/);
   need(members.every((name) => !name.startsWith("/") && !name.includes("\\") && !name.split("/").includes("..")), "unsafe archive member");
   const serverMember = members.find((name) => name === "gladius.exe" || name === "./gladius.exe");

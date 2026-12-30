@@ -42,34 +42,48 @@ jobs:
           else
             changed=$(git ls-files)
           fi
-          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qvE "$docs"; then
+          if [ -n "$changed" ] && ! grep -qvE "$docs" <<< "$changed"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: browser pin matches the committed npm manifest
+      - name: both browser pins match the committed npm manifest
         if: steps.scope.outputs.code == 'true'
         shell: bash
         run: |
           node - <<'JS'
           const fs = require("node:fs");
-          const chromium = JSON.parse(fs.readFileSync("scripts/chromium-manifest.json", "utf8")).browser;
-          const engine = JSON.parse(fs.readFileSync("npm/engine-manifest.json", "utf8")).browser;
-          if (JSON.stringify(engine) !== JSON.stringify(chromium)) {
-            const known = new Map(engine.files.map((f) => [f.name, f]));
-            const diffs = chromium.files.filter((f) => {
-              const other = known.get(f.name);
-              return !other || JSON.stringify(other) !== JSON.stringify(f);
-            }).map((f) => f.name);
-            console.error("browser pin drift: npm/engine-manifest.json != scripts/chromium-manifest.json");
-            console.error(`  chromium-manifest: ${chromium.version}, ${chromium.files.length} files, zip sha256 ${chromium.asset.sha256.slice(0, 8)}`);
-            console.error(`  npm manifest:      ${engine.version}, ${engine.files.length} files, zip sha256 ${engine.asset.sha256.slice(0, 8)}`);
-            console.error(`  ${diffs.length} of ${chromium.files.length} file entries differ or are missing`);
-            for (const name of diffs.slice(0, 5)) console.error(`    ${name}`);
-            console.error("regenerate npm/engine-manifest.json from scripts/chromium-manifest.json");
+          const chromium = JSON.parse(fs.readFileSync("scripts/chromium-manifest.json", "utf8"));
+          const engine = JSON.parse(fs.readFileSync("npm/engine-manifest.json", "utf8"));
+          let drift = false;
+          for (const key of ["browser", "fullChromium"]) {
+            const source = chromium[key];
+            const target = engine[key];
+            if (!source || !target) {
+              console.error(`browser pin drift: missing ${key} record (chromium-manifest=${Boolean(source)}, npm=${Boolean(target)})`);
+              drift = true;
+              continue;
+            }
+            if (JSON.stringify(target) !== JSON.stringify(source)) {
+              const known = new Map(target.files.map((f) => [f.name, f]));
+              const diffs = source.files.filter((f) => {
+                const other = known.get(f.name);
+                return !other || JSON.stringify(other) !== JSON.stringify(f);
+              }).map((f) => f.name);
+              console.error(`browser pin drift: npm/engine-manifest.json != scripts/chromium-manifest.json (${key})`);
+              console.error(`  chromium-manifest: ${source.version}, ${source.files.length} files, zip sha256 ${source.asset.sha256.slice(0, 8)}`);
+              console.error(`  npm manifest:      ${target.version}, ${target.files.length} files, zip sha256 ${target.asset.sha256.slice(0, 8)}`);
+              console.error(`  ${diffs.length} of ${source.files.length} file entries differ or are missing`);
+              for (const name of diffs.slice(0, 5)) console.error(`    ${name}`);
+              drift = true;
+            } else {
+              console.log(`${key} pin matches: ${source.version}, ${source.files.length} files, zip sha256 ${source.asset.sha256.slice(0, 8)}`);
+            }
+          }
+          if (drift) {
+            console.error("regenerate both records in npm/engine-manifest.json from scripts/chromium-manifest.json");
             process.exit(1);
           }
-          console.log(`browser pin matches: ${chromium.version}, ${chromium.files.length} files, zip sha256 ${chromium.asset.sha256.slice(0, 8)}`);
           JS
       - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
         if: steps.scope.outputs.code == 'true'
@@ -86,16 +100,12 @@ jobs:
           key: cargo-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-1.88.0-
-      # Gates (cheapest first). Formatting, lint at deny-warnings, then a
-      # debug-profile compile so a link/codegen break still fails the merge
-      # without paying for a release build.
+      # Gates (cheapest first). The test job compiles and links the debug
+      # binary once (unit tests + guard tests + conformance); this job does not
+      # pay for a second debug codegen pass after clippy.
       - run: cargo fmt --all --check
         if: steps.scope.outputs.code == 'true'
       - run: cargo clippy --all-targets --locked -- -D warnings
-        if: steps.scope.outputs.code == 'true'
-      - run: cargo build --locked
-        if: steps.scope.outputs.code == 'true'
-      - run: node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe
         if: steps.scope.outputs.code == 'true'
       - name: Scope
         if: always()
@@ -124,7 +134,7 @@ jobs:
           else
             changed=$(git ls-files)
           fi
-          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qvE "$docs"; then
+          if [ -n "$changed" ] && ! grep -qvE "$docs" <<< "$changed"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -139,18 +149,26 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-test-compile-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
+          key: cargo-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-test-compile-${{ runner.os }}-1.88.0-
-      - name: compile test targets
+            cargo-${{ runner.os }}-1.88.0-
+      # Real tests, not compile-only: unit tests plus the browser-free guard
+      # suites. The claims suite builds target/debug/gladius.exe through
+      # CARGO_BIN_EXE_gladius; conformance then exercises that same binary.
+      # Browser-launching e2e suites stay in env-suites, which provisions both
+      # pinned engines.
+      - name: cargo test (unit + guard suites)
         if: steps.scope.outputs.code == 'true'
-        run: cargo test --locked --no-run
+        run: cargo test --locked --bin gladius --test no_console_flash --test claims
+      - name: MCP conformance
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/mcp-conformance.mjs --bin target/debug/gladius.exe
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the test targets compiled' || 'docs-only - test compile skipped, the check stays green' }}"
+          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - unit and guard tests ran' || 'docs-only - tests skipped, the check stays green' }}"
 
-  # Advisory environment suites. These need a real browser; they vetoed release
+  # Advisory environment suites. These need real browsers; they vetoed release
   # runs 43581582011 and 43580800393 at 'selftest (real browser end-to-end)'.
   # Job-level continue-on-error: the env-suites context is NOT required, so a
   # failure here is reported, never blocking. Never a publish gate.
@@ -178,7 +196,7 @@ jobs:
           else
             changed=$(git ls-files)
           fi
-          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qvE "$docs"; then
+          if [ -n "$changed" ] && ! grep -qvE "$docs" <<< "$changed"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -193,60 +211,85 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-test-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
+          key: cargo-release-${{ runner.os }}-1.88.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-test-${{ runner.os }}-1.88.0-
-      # Keyed on the pin itself, never on a date: the version string below plus
-      # the manifest hash. The script re-verifies every file hash on reuse and
-      # refuses on mismatch, so a restored dir cannot smuggle in a wrong browser.
-      - name: restore pinned browser cache
+            cargo-release-${{ runner.os }}-1.88.0-
+      # Resolve both pinned engine records once: the cache paths and keys come
+      # from the manifest records themselves, so a pin bump never reuses the
+      # old engine's cache.
+      - name: resolve pinned engine caches
+        id: pins
+        if: steps.scope.outputs.code == 'true'
+        shell: bash
+        run: |
+          node - <<'JS' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const crypto = require("node:crypto");
+          const manifest = JSON.parse(fs.readFileSync("scripts/chromium-manifest.json", "utf8"));
+          for (const [engine, key] of [["shell", "browser"], ["full", "fullChromium"]]) {
+            const record = manifest[key];
+            const short = record.asset.sha256.slice(0, 8);
+            const digest = crypto.createHash("sha256").update(JSON.stringify(record)).digest("hex").slice(0, 16);
+            const dir = path.join(process.env.LOCALAPPDATA, "gladius", "chromium", `${record.version}-${short}`);
+            console.log(`${engine}_path=${dir}`);
+            console.log(`${engine}_key=chromium-${engine}-win64-${record.version}-${digest}`);
+          }
+          JS
+      - name: restore pinned shell cache
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: ~\AppData\Local\gladius\chromium
-          key: chromium-win64-156.0.8078.80-${{ hashFiles('scripts/chromium-manifest.json') }}
-      # chrome-headless-shell writes `debug.log` beside its own exe when it logs
-      # a warning, so the tree saved back into this cache is one file larger than
-      # the manifest - and fetch-chromium.ps1 (correctly) refuses an inexact set:
-      # "found=289 expected=288". The premise (that debug.log appears) is observed
-      # on the artifact's documented behaviour; not yet reproduced in CI.
-      # The scrub deletes that one by-product by NAME, inside the browser cache
-      # dir only, and never a manifest-listed file. Anything else unexpected is
-      # left in place on purpose: the provisioner below then fails closed with its
-      # own found/expected message, instead of this step silently hiding drift.
-      - name: drop browser runtime by-products from the restored cache
+          path: ${{ steps.pins.outputs.shell_path }}
+          key: ${{ steps.pins.outputs.shell_key }}
+      - name: restore pinned full Chromium cache
+        if: steps.scope.outputs.code == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.pins.outputs.full_path }}
+          key: ${{ steps.pins.outputs.full_key }}
+      # A browser writes `debug.log` beside its own exe when it logs a warning,
+      # so a cached tree can be one file larger than its manifest - and
+      # fetch-chromium.ps1 (correctly) refuses an inexact set. The scrub deletes
+      # that one by-product by NAME, inside each engine cache dir only, and
+      # never a manifest-listed file. Anything else unexpected is left in place
+      # on purpose so the provisioner fails closed with its own drift message.
+      - name: drop browser runtime by-products from restored caches
         if: steps.scope.outputs.code == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $m = Get-Content scripts/chromium-manifest.json -Raw | ConvertFrom-Json
-          $dir = Join-Path $env:LOCALAPPDATA ('gladius\chromium\{0}-{1}' -f $m.browser.version, $m.browser.asset.sha256.Substring(0, 8))
-          if (-not (Test-Path -LiteralPath $dir)) {
-            Write-Host 'pinned browser cache absent; nothing to scrub.'
-            exit 0
-          }
-          $byProduct = 'debug.log'
-          $listed = @{}
-          foreach ($f in $m.browser.files) { $listed[$f.name] = $true }
-          $dropped = 0
-          foreach ($file in (Get-ChildItem -File -Recurse -LiteralPath $dir)) {
-            $rel = $file.FullName.Substring($dir.Length + 1).Replace('\', '/')
-            if ($file.Name -eq $byProduct -and -not $listed.ContainsKey($rel)) {
-              Remove-Item -LiteralPath $file.FullName -Force
-              Write-Host ("dropped runtime by-product: {0}" -f $rel)
-              $dropped++
+          foreach ($entry in @(@{ record = $m.browser; label = 'shell' }, @{ record = $m.fullChromium; label = 'fullChromium' })) {
+            $r = $entry.record
+            $dir = Join-Path $env:LOCALAPPDATA ('gladius\chromium\{0}-{1}' -f $r.version, $r.asset.sha256.Substring(0, 8))
+            if (-not (Test-Path -LiteralPath $dir)) {
+              Write-Host ("pinned {0} cache absent; nothing to scrub." -f $entry.label)
+              continue
+            }
+            $byProduct = 'debug.log'
+            $listed = @{}
+            foreach ($f in $r.files) { $listed[$f.name] = $true }
+            $dropped = 0
+            foreach ($file in (Get-ChildItem -File -Recurse -LiteralPath $dir)) {
+              $rel = $file.FullName.Substring($dir.Length + 1).Replace('\', '/')
+              if ($file.Name -eq $byProduct -and -not $listed.ContainsKey($rel)) {
+                Remove-Item -LiteralPath $file.FullName -Force
+                Write-Host ("dropped {0} runtime by-product: {1}" -f $entry.label, $rel)
+                $dropped++
+              }
+            }
+            Write-Host ("scrubbed {0} {1} file(s) named {2}." -f $dropped, $entry.label, $byProduct)
+            $unexpected = @(Get-ChildItem -File -Recurse -LiteralPath $dir | Where-Object { -not $listed.ContainsKey($_.FullName.Substring($dir.Length + 1).Replace('\', '/')) })
+            if ($unexpected.Count -gt 0) {
+              Write-Host ("left {0} unlisted {1} file(s) in place; the provisioner decides." -f $unexpected.Count, $entry.label)
+              $unexpected | ForEach-Object { Write-Host ("  unlisted: {0}" -f $_.FullName.Substring($dir.Length + 1)) }
             }
           }
-          Write-Host ("scrubbed {0} file(s) named {1}." -f $dropped, $byProduct)
-          $unexpected = @(Get-ChildItem -File -Recurse -LiteralPath $dir | Where-Object { -not $listed.ContainsKey($_.FullName.Substring($dir.Length + 1).Replace('\', '/')) })
-          if ($unexpected.Count -gt 0) {
-            Write-Host ("left {0} unlisted file(s) in place; the provisioner decides." -f $unexpected.Count)
-            $unexpected | ForEach-Object { Write-Host ("  unlisted: {0}" -f $_.FullName.Substring($dir.Length + 1)) }
-          }
-      - name: provision the pinned browser
+      - name: provision both pinned browsers
         if: steps.scope.outputs.code == 'true'
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts\fetch-chromium.ps1
+        run: powershell -ExecutionPolicy Bypass -File scripts\fetch-chromium.ps1 -Engine all
       - name: cargo test release (builds the selftest binary)
         id: cargo_test_release
         if: steps.scope.outputs.code == 'true'
@@ -271,7 +314,7 @@ jobs:
         run: |
           {
             echo '### Advisory environment suites (not a release gate)'
-            echo 'These need a real browser. The commands are byte-identical to the ones removed from scripts/prepare-release.mjs; failures are reported, never enforced.'
+            echo 'These need real browsers. The commands are byte-identical to the ones removed from scripts/prepare-release.mjs; failures are reported, never enforced.'
             echo "- cargo test --release --locked --features selftest: ${RELEASE_OUTCOME:-skipped}"
             echo "- target\release\gladius.exe selftest: ${SELFTEST_OUTCOME:-skipped}"
             echo "Code changed: ${CODE}. env-suites is advisory (not a required context); publishing never waits on this job."

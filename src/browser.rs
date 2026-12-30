@@ -272,6 +272,110 @@ pub fn backend_name() -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EngineKind {
+    Shell,
+    Chromium,
+}
+
+impl EngineKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EngineKind::Shell => "shell",
+            EngineKind::Chromium => "chromium",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "shell" | "headless-shell" | "headless" => Some(EngineKind::Shell),
+            "chromium" | "chrome" | "full" => Some(EngineKind::Chromium),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EngineMode {
+    Headless,
+    Headed,
+}
+
+impl EngineMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EngineMode::Headless => "headless",
+            EngineMode::Headed => "headed",
+        }
+    }
+
+    fn is_headed(self) -> bool {
+        self == EngineMode::Headed
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct OwnedSelection {
+    engine: EngineKind,
+    mode: EngineMode,
+}
+
+/// Canonicalize a CLI `--engine` value (case-insensitive; aliases accepted).
+pub fn canonical_engine_flag(value: &str) -> Result<&'static str, String> {
+    EngineKind::parse(value)
+        .map(EngineKind::as_str)
+        .ok_or_else(|| {
+            format!(
+                "invalid_args: bad --engine value '{}': allowed values: shell, chromium",
+                value.trim()
+            )
+        })
+}
+
+fn parse_engine_env() -> Result<Option<EngineKind>, String> {
+    match std::env::var("GLADIUS_ENGINE") {
+        Ok(v) if !v.trim().is_empty() => match EngineKind::parse(&v) {
+            Some(kind) => Ok(Some(kind)),
+            None => Err(typed_marker(
+                ToolCode::InvalidArgs,
+                ToolReason::BadValue,
+                &format!(
+                    "invalid_args: GLADIUS_ENGINE='{v}' is not supported; allowed values:                      shell (aliases: headless-shell, headless) or chromium (aliases:                      chrome, full), case-insensitive"
+                ),
+            )),
+        },
+        _ => Ok(None),
+    }
+}
+
+fn resolve_selection(
+    requested: Option<EngineKind>,
+    headed: bool,
+) -> Result<OwnedSelection, String> {
+    let engine = requested.unwrap_or(if headed {
+        EngineKind::Chromium
+    } else {
+        EngineKind::Shell
+    });
+    let mode = if headed {
+        EngineMode::Headed
+    } else {
+        EngineMode::Headless
+    };
+    if engine == EngineKind::Shell && headed {
+        return Err(typed_marker(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            "invalid_args: GLADIUS_ENGINE=shell cannot run headed: chrome-headless-shell is              headless-only; unset GLADIUS_ENGINE or set GLADIUS_ENGINE=chromium              (gladius mcp --engine chromium --headed) for a headed full Chromium window",
+        ));
+    }
+    Ok(OwnedSelection { engine, mode })
+}
+
+fn owned_selection() -> Result<OwnedSelection, String> {
+    resolve_selection(parse_engine_env()?, headed_requested())
+}
+
 pub fn backend_info() -> Value {
     let caps = match backend_caps() {
         Ok(BackendCaps::DomOnly) => "dom-only",
@@ -280,7 +384,25 @@ pub fn backend_info() -> Value {
     };
     match cdp_url_override() {
         Some(url) => json!({"backend": backend_name(), "caps": caps, "cdpUrl": url}),
-        None => json!({"backend": backend_name(), "caps": caps}),
+        None => {
+            let mut info = json!({"backend": backend_name(), "caps": caps});
+            if let Ok(requested) = parse_engine_env() {
+                let headed = headed_requested();
+                let engine = requested.unwrap_or(if headed {
+                    EngineKind::Chromium
+                } else {
+                    EngineKind::Shell
+                });
+                let mode = if headed {
+                    EngineMode::Headed
+                } else {
+                    EngineMode::Headless
+                };
+                info["engine"] = json!(engine.as_str());
+                info["mode"] = json!(mode.as_str());
+            }
+            info
+        }
     }
 }
 
@@ -2838,42 +2960,138 @@ fn headed_requested() -> bool {
     }
 }
 
-fn headed_unsupported_error() -> String {
-    "headed mode is not supported: gladius is headless-only by owner decision \
-     (2026-10-17); the owned chrome-headless-shell artifact cannot go headed. \
-     Attach to an externally started engine with GLADIUS_CDP_URL instead"
-        .to_string()
-}
-
 async fn launch() -> Result<Inner, String> {
-    if headed_requested() {
-        return Err(headed_unsupported_error());
-    }
     backend_caps()?;
     if let Some(raw) = cdp_url_override() {
         return attach(&raw).await;
     }
-    launch_owned_chromium().await
+    let selection = owned_selection()?;
+    launch_owned_chromium(selection).await
 }
 
 const PINNED_CHROMIUM_VERSION: &str = "156.0.8078.80";
 const PINNED_ZIP_SHORT8: &str = "10a77466";
+const PINNED_FULL_CHROMIUM_ZIP_SHORT8: &str = "16edb57d";
 const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
 const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
+const FULL_CHROMIUM_EXE_REL: &str = "chrome-win64/chrome.exe";
 
-fn find_chromium() -> Result<std::path::PathBuf, String> {
+fn engine_exe_rel(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::Shell => CHROMIUM_EXE_REL,
+        EngineKind::Chromium => FULL_CHROMIUM_EXE_REL,
+    }
+}
+
+fn engine_zip_short8(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::Shell => PINNED_ZIP_SHORT8,
+        EngineKind::Chromium => PINNED_FULL_CHROMIUM_ZIP_SHORT8,
+    }
+}
+
+fn provision_command(engine: EngineKind) -> String {
+    format!("scripts/fetch-chromium.ps1 -Engine {}", engine.as_str())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ExplicitFileKind {
+    Shell,
+    Chromium,
+    Unknown,
+}
+
+fn infer_explicit_engine_kind(path: &std::path::Path) -> ExplicitFileKind {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return ExplicitFileKind::Unknown;
+    };
+    let shell_name = CHROMIUM_EXE_REL
+        .rsplit('/')
+        .next()
+        .expect("shell exe rel has a file name");
+    let full_name = FULL_CHROMIUM_EXE_REL
+        .rsplit('/')
+        .next()
+        .expect("full exe rel has a file name");
+    if name.eq_ignore_ascii_case(shell_name) {
+        ExplicitFileKind::Shell
+    } else if name.eq_ignore_ascii_case(full_name) {
+        ExplicitFileKind::Chromium
+    } else {
+        ExplicitFileKind::Unknown
+    }
+}
+
+fn find_chromium(selection: OwnedSelection) -> Result<std::path::PathBuf, String> {
+    let engine = selection.engine;
+    let mode = selection.mode;
     if let Ok(p) = std::env::var(CHROMIUM_ENV) {
         if !p.trim().is_empty() {
             let cand = std::path::PathBuf::from(p.trim());
-            if cand.is_file() {
-                return Ok(cand);
+            if !cand.is_file() {
+                return Err(typed_marker(
+                    ToolCode::InvalidArgs,
+                    ToolReason::BadValue,
+                    &format!(
+                        "invalid_args: chromium browser not found: GLADIUS_CHROMIUM='{}' is not                          a file; run {} to provision the pinned {} browser",
+                        cand.display(),
+                        provision_command(engine),
+                        engine.as_str()
+                    ),
+                ));
             }
-            return Err(format!(
-                "chromium browser not found: GLADIUS_CHROMIUM='{}' is not a file; \
-                 run scripts/fetch-chromium.ps1 to provision the pinned browser",
-                cand.display()
-            ));
+            match infer_explicit_engine_kind(&cand) {
+                ExplicitFileKind::Shell => {
+                    if mode.is_headed() {
+                        return Err(typed_marker(
+                            ToolCode::InvalidArgs,
+                            ToolReason::BadValue,
+                            &format!(
+                                "invalid_args: GLADIUS_CHROMIUM='{}' is the headless-only shell                                  (chrome-headless-shell) and cannot run headed; use the pinned                                  full Chromium chrome-win64/chrome.exe or set                                  GLADIUS_ENGINE=chromium",
+                                cand.display()
+                            ),
+                        ));
+                    }
+                    if engine != EngineKind::Shell {
+                        return Err(typed_marker(
+                            ToolCode::InvalidArgs,
+                            ToolReason::BadValue,
+                            &format!(
+                                "invalid_args: GLADIUS_CHROMIUM='{}' is the shell engine                                  (chrome-headless-shell) but engine 'chromium' was requested;                                  point GLADIUS_CHROMIUM at the pinned full Chromium                                  chrome-win64/chrome.exe or set GLADIUS_ENGINE=shell",
+                                cand.display()
+                            ),
+                        ));
+                    }
+                }
+                ExplicitFileKind::Chromium => {
+                    if engine != EngineKind::Chromium {
+                        return Err(typed_marker(
+                            ToolCode::InvalidArgs,
+                            ToolReason::BadValue,
+                            &format!(
+                                "invalid_args: GLADIUS_CHROMIUM='{}' is the full Chromium                                  engine chrome-win64/chrome.exe but engine 'shell' was                                  requested; set GLADIUS_ENGINE=chromium or point                                  GLADIUS_CHROMIUM at chrome-headless-shell",
+                                cand.display()
+                            ),
+                        ));
+                    }
+                }
+                ExplicitFileKind::Unknown => {
+                    if !(engine == EngineKind::Shell && mode == EngineMode::Headless) {
+                        return Err(typed_marker(
+                            ToolCode::InvalidArgs,
+                            ToolReason::BadValue,
+                            &format!(
+                                "invalid_args: GLADIUS_CHROMIUM='{}' has an unrecognized file                                  name for engine '{}' mode '{}'; an explicit path must name                                  chrome-headless-shell (shell) or chrome-win64/chrome.exe                                  (full Chromium)",
+                                cand.display(),
+                                engine.as_str(),
+                                mode.as_str()
+                            ),
+                        ));
+                    }
+                }
+            }
+            return Ok(cand);
         }
     }
     let root = match std::env::var(CHROMIUM_CACHE_ENV) {
@@ -2883,40 +3101,47 @@ fn find_chromium() -> Result<std::path::PathBuf, String> {
                 std::path::PathBuf::from(local.trim()).join("gladius/chromium")
             }
             _ => {
-                return Err("chromium browser not found: LOCALAPPDATA is unset and \
-                     GLADIUS_CHROMIUM_CACHE is unset; set one of them or run \
-                     scripts/fetch-chromium.ps1 to provision the pinned browser"
-                    .to_string());
+                return Err(format!(
+                    "chromium browser not found for engine '{}': LOCALAPPDATA is unset and                      GLADIUS_CHROMIUM_CACHE is unset; set one of them or run {} to provision                      the pinned browser",
+                    engine.as_str(),
+                    provision_command(engine)
+                ));
             }
         },
     };
     let cand = root
-        .join(format!("{PINNED_CHROMIUM_VERSION}-{PINNED_ZIP_SHORT8}"))
-        .join(CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
+        .join(format!(
+            "{PINNED_CHROMIUM_VERSION}-{}",
+            engine_zip_short8(engine)
+        ))
+        .join(engine_exe_rel(engine).replace('/', std::path::MAIN_SEPARATOR_STR));
     if cand.is_file() {
         return Ok(cand);
     }
     Err(format!(
-        "chromium browser not found: expected {} (pinned \
-         {PINNED_CHROMIUM_VERSION}); run scripts/fetch-chromium.ps1 to provision \
-         the pinned browser",
-        cand.display()
+        "chromium browser not found for engine '{}': expected {} (pinned {}); run {}          to provision the pinned browser",
+        engine.as_str(),
+        cand.display(),
+        PINNED_CHROMIUM_VERSION,
+        provision_command(engine)
     ))
 }
 
-fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
-    vec![
-        "--headless".to_string(),
-        format!("--remote-debugging-port={port}"),
-        format!("--user-data-dir={}", profile_dir.display()),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-backgrounding-occluded-windows".to_string(),
-        "--disable-renderer-backgrounding".to_string(),
-        "--disable-background-timer-throttling".to_string(),
-        format!("--remote-allow-origins=http://127.0.0.1:{port}"),
-        "about:blank".to_string(),
-    ]
+fn chromium_argv(port: u16, profile_dir: &std::path::Path, headed: bool) -> Vec<String> {
+    let mut argv = Vec::new();
+    if !headed {
+        argv.push("--headless".to_string());
+    }
+    argv.push(format!("--remote-debugging-port={port}"));
+    argv.push(format!("--user-data-dir={}", profile_dir.display()));
+    argv.push("--no-first-run".to_string());
+    argv.push("--no-default-browser-check".to_string());
+    argv.push("--disable-backgrounding-occluded-windows".to_string());
+    argv.push("--disable-renderer-backgrounding".to_string());
+    argv.push("--disable-background-timer-throttling".to_string());
+    argv.push(format!("--remote-allow-origins=http://127.0.0.1:{port}"));
+    argv.push("about:blank".to_string());
+    argv
 }
 
 fn confine_owned_ws_uri(port: u16, uri: &TungsteniteHttpUri) -> Result<(), String> {
@@ -3006,21 +3231,21 @@ where
     Err(last.expect("retry bound >= 1 runs at least one attempt"))
 }
 
-async fn launch_owned_chromium() -> Result<Inner, String> {
+async fn launch_owned_chromium(selection: OwnedSelection) -> Result<Inner, String> {
     retry_attempts(
         OWNED_LAUNCH_ATTEMPTS,
         |e: &String| launch_startup_exit_is_retryable(e),
-        launch_owned_chromium_once,
+        || launch_owned_chromium_once(selection),
     )
     .await
 }
 
-async fn launch_owned_chromium_once() -> Result<Inner, String> {
+async fn launch_owned_chromium_once(selection: OwnedSelection) -> Result<Inner, String> {
     let deadline = startup_timeout();
     sweep_stale_records().await;
     sweep_stale_profiles().await;
+    let chromium = find_chromium(selection)?;
     let profile = ProfileDir::create()?;
-    let chromium = find_chromium()?;
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("chromium free port: {e}"))?;
@@ -3032,12 +3257,18 @@ async fn launch_owned_chromium_once() -> Result<Inner, String> {
         port
     };
     eprintln!(
-        "[gladius] backend: chromium {} (port {port})",
-        chromium.display()
+        "[gladius] backend: chromium {} engine={} mode={} (port {port})",
+        chromium.display(),
+        selection.engine.as_str(),
+        selection.mode.as_str()
     );
     eprintln!("[gladius] profile: {}", profile.path().display());
     let mut std_cmd = std::process::Command::new(&chromium);
-    std_cmd.args(chromium_argv(port, profile.path()));
+    std_cmd.args(chromium_argv(
+        port,
+        profile.path(),
+        selection.mode.is_headed(),
+    ));
     std_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -3132,7 +3363,11 @@ async fn launch_owned_chromium_once() -> Result<Inner, String> {
     let shared = new_shared(sink);
     shared.owned.store(true, Ordering::SeqCst);
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
-    eprintln!("[gladius] browser ready pid={pid} (chromium)");
+    eprintln!(
+        "[gladius] browser ready pid={pid} (chromium engine={} mode={})",
+        selection.engine.as_str(),
+        selection.mode.as_str()
+    );
     let child = guard.child.take().expect("guard holds child");
     drop(guard);
     Ok(Inner {
@@ -5168,6 +5403,7 @@ mod tests {
             "GLADIUS_CHROMIUM",
             "GLADIUS_CHROMIUM_CACHE",
             "GLADIUS_HEADED",
+            "GLADIUS_ENGINE",
         ]);
         assert_eq!(cdp_url_override(), None);
         assert_eq!(backend_caps().unwrap(), BackendCaps::Render);
@@ -5176,24 +5412,83 @@ mod tests {
         let info = backend_info();
         assert_eq!(info.get("backend"), Some(&json!("chromium")));
         assert_eq!(info.get("caps"), Some(&json!("render")));
+        assert_eq!(info.get("engine"), Some(&json!("shell")));
+        assert_eq!(info.get("mode"), Some(&json!("headless")));
         assert!(info.get("cdpUrl").is_none());
+        assert_eq!(
+            owned_selection().unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Shell,
+                mode: EngineMode::Headless
+            }
+        );
     }
 
     #[test]
     fn backend_selection_prefers_attach_then_chromium() {
-        let (_lock, _env) = EnvGuard::hold(&["GLADIUS_CDP_URL", "GLADIUS_HEADED"]);
+        let (_lock, _env) =
+            EnvGuard::hold(&["GLADIUS_CDP_URL", "GLADIUS_HEADED", "GLADIUS_ENGINE"]);
         assert_eq!(backend_name(), "chromium");
         std::env::set_var("GLADIUS_CDP_URL", "ws://127.0.0.1:9/");
+        std::env::set_var("GLADIUS_ENGINE", "bogus");
+        std::env::set_var("GLADIUS_HEADED", "1");
         assert_eq!(backend_name(), "external-cdp");
         let info = backend_info();
         assert_eq!(info.get("backend"), Some(&json!("external-cdp")));
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
+        assert!(
+            info.get("engine").is_none() && info.get("mode").is_none(),
+            "attach leaves owned engine/mode out and is not validated: {info}"
+        );
+    }
+
+    #[test]
+    fn engine_env_accepts_aliases_case_insensitively_and_rejects_invalid() {
+        let (_lock, _env) = EnvGuard::hold(&["GLADIUS_ENGINE"]);
+        for (raw, want) in [
+            ("shell", EngineKind::Shell),
+            ("SHELL", EngineKind::Shell),
+            ("  Headless-Shell ", EngineKind::Shell),
+            ("headless", EngineKind::Shell),
+            ("chromium", EngineKind::Chromium),
+            ("CHROME", EngineKind::Chromium),
+            (" Full ", EngineKind::Chromium),
+            ("ChRoMiUm", EngineKind::Chromium),
+        ] {
+            std::env::set_var("GLADIUS_ENGINE", raw);
+            assert_eq!(parse_engine_env().unwrap(), Some(want), "value {raw:?}");
+        }
+        for blank in ["", "   "] {
+            std::env::set_var("GLADIUS_ENGINE", blank);
+            assert_eq!(parse_engine_env().unwrap(), None, "blank {blank:?}");
+        }
+        std::env::set_var("GLADIUS_ENGINE", "webkit");
+        let e = parse_engine_env().expect_err("invalid engine must fail");
+        assert!(e.contains("GLADIUS_ENGINE"), "names env var: {e}");
+        assert!(e.contains("invalid_args"), "typed invalid_args: {e}");
+        assert!(
+            e.contains("shell") && e.contains("chromium"),
+            "names allowed values: {e}"
+        );
+        assert!(
+            canonical_engine_flag("bogus")
+                .unwrap_err()
+                .contains("shell"),
+            "CLI validation names allowed values"
+        );
+        assert_eq!(canonical_engine_flag("CHROME").unwrap(), "chromium");
+        assert_eq!(canonical_engine_flag("headless-shell").unwrap(), "shell");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
-    async fn headed_request_fails_closed() {
-        let (_lock, _env) = EnvGuard::hold(&["GLADIUS_HEADED", "GLADIUS_CDP_URL"]);
+    async fn engine_mode_selection_and_shell_headed_refusal() {
+        let (_lock, _env) = EnvGuard::hold(&[
+            "GLADIUS_HEADED",
+            "GLADIUS_CDP_URL",
+            "GLADIUS_ENGINE",
+            "GLADIUS_CHROMIUM",
+        ]);
         assert!(!headed_requested());
         for off in ["", "   ", "0", "false", "FALSE", "no", "off"] {
             std::env::set_var("GLADIUS_HEADED", off);
@@ -5202,20 +5497,75 @@ mod tests {
         for on in ["1", "true", "TRUE", "yes"] {
             std::env::set_var("GLADIUS_HEADED", on);
             assert!(headed_requested(), "must request headed: {on:?}");
-            match launch().await {
-                Ok(_) => panic!("headed launch must fail for {on:?}"),
-                Err(e) => assert!(
-                    e.contains("headless-only") && e.contains("not supported"),
-                    "headed refusal must be explicit, got: {e}"
-                ),
-            }
         }
+        std::env::remove_var("GLADIUS_HEADED");
+        assert_eq!(
+            resolve_selection(None, false).unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Shell,
+                mode: EngineMode::Headless
+            }
+        );
+        assert_eq!(
+            resolve_selection(None, true).unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Chromium,
+                mode: EngineMode::Headed
+            },
+            "headed with no explicit engine selects full chromium"
+        );
+        assert_eq!(
+            resolve_selection(Some(EngineKind::Chromium), false).unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Chromium,
+                mode: EngineMode::Headless
+            }
+        );
+        assert_eq!(
+            resolve_selection(Some(EngineKind::Chromium), true).unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Chromium,
+                mode: EngineMode::Headed
+            }
+        );
+        assert_eq!(
+            resolve_selection(Some(EngineKind::Shell), false).unwrap(),
+            OwnedSelection {
+                engine: EngineKind::Shell,
+                mode: EngineMode::Headless
+            }
+        );
+        let refusal = resolve_selection(Some(EngineKind::Shell), true)
+            .expect_err("explicit shell + headed must refuse");
+        assert!(refusal.contains("invalid_args"), "typed refusal: {refusal}");
+        assert!(refusal.contains("shell"), "names shell: {refusal}");
+        assert!(refusal.contains("headed"), "names headed: {refusal}");
+        assert!(
+            refusal.contains("GLADIUS_ENGINE=chromium"),
+            "suggests GLADIUS_ENGINE=chromium: {refusal}"
+        );
+
+        std::env::set_var("GLADIUS_ENGINE", "shell");
+        std::env::set_var("GLADIUS_HEADED", "1");
+        let e = match launch().await {
+            Ok(_) => panic!("shell headed launch must refuse"),
+            Err(e) => e,
+        };
+        assert!(e.contains("invalid_args"), "typed launch error: {e}");
+        assert!(
+            e.contains("shell") && e.contains("headed"),
+            "names both: {e}"
+        );
+        assert!(
+            e.contains("GLADIUS_ENGINE=chromium"),
+            "suggests chromium: {e}"
+        );
     }
 
     #[test]
     fn chromium_argv_matches_launch_contract_once_and_no_more() {
         let dir = std::env::temp_dir().join("gladius-argv-probe");
-        let argv = chromium_argv(19431, &dir);
+        let argv = chromium_argv(19431, &dir, false);
         assert!(
             argv.contains(&"--headless".to_string()),
             "bare --headless: {argv:?}"
@@ -5278,17 +5628,41 @@ mod tests {
                 assert_eq!(a, "--headless", "bare headless selector only: {argv:?}");
             }
         }
+
+        let headed = chromium_argv(19431, &dir, true);
+        assert!(
+            !headed.iter().any(|a| a.starts_with("--headless")),
+            "headed full Chromium omits --headless: {headed:?}"
+        );
+        let headless_tail: Vec<String> = argv.iter().skip(1).cloned().collect();
+        assert_eq!(
+            headed, headless_tail,
+            "headed keeps the exact common flags in the same order"
+        );
+    }
+
+    fn sel(engine: EngineKind, mode: EngineMode) -> OwnedSelection {
+        OwnedSelection { engine, mode }
     }
 
     #[test]
     fn chromium_resolution_order_and_missing_error() {
-        let (_lock, _env) =
-            EnvGuard::hold(&["GLADIUS_CHROMIUM", "GLADIUS_CHROMIUM_CACHE", "LOCALAPPDATA"]);
+        let (_lock, _env) = EnvGuard::hold(&[
+            "GLADIUS_CHROMIUM",
+            "GLADIUS_CHROMIUM_CACHE",
+            "LOCALAPPDATA",
+            "GLADIUS_ENGINE",
+            "GLADIUS_HEADED",
+        ]);
+        let shell_headless = sel(EngineKind::Shell, EngineMode::Headless);
+        let full_headless = sel(EngineKind::Chromium, EngineMode::Headless);
+        let full_headed = sel(EngineKind::Chromium, EngineMode::Headed);
+
         std::env::set_var(
             "GLADIUS_CHROMIUM",
             r"C:\no-such-gladius-dir-xyz\chrome-headless-shell.exe",
         );
-        let e = find_chromium().expect_err("missing engine must fail");
+        let e = find_chromium(shell_headless).expect_err("missing engine must fail");
         assert!(
             e.contains("scripts/fetch-chromium.ps1"),
             "names the provision script, got: {e}"
@@ -5297,33 +5671,165 @@ mod tests {
             e.contains("GLADIUS_CHROMIUM"),
             "names the override, got: {e}"
         );
+        assert!(
+            e.contains("invalid_args") && e.contains("shell"),
+            "typed error names engine, got: {e}"
+        );
+
         let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         std::env::set_var("GLADIUS_CHROMIUM", &here);
-        assert_eq!(find_chromium().expect("explicit file must win"), here);
+        assert_eq!(
+            find_chromium(shell_headless).expect("default shell/headless explicit file must win"),
+            here
+        );
+        let e = find_chromium(full_headless).expect_err("unknown file for chromium must fail");
+        assert!(
+            e.contains("invalid_args") && e.contains("unrecognized"),
+            "chromium rejects unknown explicit file name, got: {e}"
+        );
+        let e = find_chromium(full_headed).expect_err("unknown file for headed must fail");
+        assert!(
+            e.contains("invalid_args") && e.contains("headed"),
+            "headed rejects unknown explicit file name, got: {e}"
+        );
+
+        let explicit_dir =
+            std::env::temp_dir().join(format!("gladius-explicit-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&explicit_dir).expect("explicit probe dir");
+        let shell_file =
+            explicit_dir.join(CHROMIUM_EXE_REL.rsplit('/').next().expect("shell exe name"));
+        let full_file = explicit_dir.join(
+            FULL_CHROMIUM_EXE_REL
+                .rsplit('/')
+                .next()
+                .expect("full exe name"),
+        );
+        let other_file = explicit_dir.join("custom-browser.bin");
+        std::fs::write(&shell_file, b"probe").expect("plant shell file");
+        std::fs::write(&full_file, b"probe").expect("plant full file");
+        std::fs::write(&other_file, b"probe").expect("plant other file");
+
+        std::env::set_var("GLADIUS_CHROMIUM", &shell_file);
+        assert_eq!(
+            find_chromium(shell_headless).expect("shell file for shell"),
+            shell_file
+        );
+        let e = find_chromium(full_headless).expect_err("shell file cannot serve chromium");
+        assert!(
+            e.contains("invalid_args") && e.contains("chromium") && e.contains("shell"),
+            "mismatch names both engines, got: {e}"
+        );
+        let e = find_chromium(sel(EngineKind::Shell, EngineMode::Headed))
+            .expect_err("shell file cannot run headed");
+        assert!(
+            e.contains("invalid_args")
+                && e.contains("headed")
+                && e.contains("GLADIUS_ENGINE=chromium"),
+            "headed shell path refuses and points at chromium, got: {e}"
+        );
+        let e = find_chromium(full_headed).expect_err("shell file cannot serve chromium headed");
+        assert!(
+            e.contains("invalid_args") && e.contains("headed"),
+            "headed mismatch refuses, got: {e}"
+        );
+
+        std::env::set_var("GLADIUS_CHROMIUM", &full_file);
+        assert_eq!(
+            find_chromium(full_headless).expect("full file for chromium"),
+            full_file
+        );
+        assert_eq!(
+            find_chromium(full_headed).expect("full file for chromium headed"),
+            full_file
+        );
+        let e = find_chromium(shell_headless).expect_err("full file cannot serve shell");
+        assert!(
+            e.contains("invalid_args") && e.contains("chromium") && e.contains("shell"),
+            "mismatch names both engines, got: {e}"
+        );
+
+        std::env::set_var("GLADIUS_CHROMIUM", &other_file);
+        assert_eq!(
+            find_chromium(shell_headless).expect("unknown file ok for default shell/headless"),
+            other_file
+        );
+        assert!(find_chromium(full_headless).is_err());
+
         std::env::set_var("GLADIUS_CHROMIUM", "   ");
         let empty_root = std::env::temp_dir().join("gladius-no-such-cache-root-xyz");
         std::env::set_var("GLADIUS_CHROMIUM_CACHE", &empty_root);
-        let e2 = find_chromium().expect_err("missing cache entry must fail");
-        assert!(
-            e2.contains("scripts/fetch-chromium.ps1"),
-            "cache miss names the script, got: {e2}"
-        );
-        assert!(
-            e2.contains(PINNED_CHROMIUM_VERSION),
-            "cache miss names the pin, got: {e2}"
-        );
+        let want_shell = empty_root
+            .join(format!("{PINNED_CHROMIUM_VERSION}-{PINNED_ZIP_SHORT8}"))
+            .join(CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let want_full = empty_root
+            .join(format!(
+                "{PINNED_CHROMIUM_VERSION}-{PINNED_FULL_CHROMIUM_ZIP_SHORT8}"
+            ))
+            .join(FULL_CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let e2 = find_chromium(shell_headless).expect_err("missing shell cache entry must fail");
+        for needle in [
+            "engine 'shell'".to_string(),
+            want_shell.display().to_string(),
+            PINNED_CHROMIUM_VERSION.to_string(),
+            "scripts/fetch-chromium.ps1 -Engine shell".to_string(),
+        ] {
+            assert!(
+                e2.contains(&needle),
+                "shell cache miss must name {needle:?}, got: {e2}"
+            );
+        }
+        let e3 = find_chromium(full_headless).expect_err("missing full cache entry must fail");
+        for needle in [
+            "engine 'chromium'".to_string(),
+            want_full.display().to_string(),
+            PINNED_CHROMIUM_VERSION.to_string(),
+            "scripts/fetch-chromium.ps1 -Engine chromium".to_string(),
+        ] {
+            assert!(
+                e3.contains(&needle),
+                "chromium cache miss must name {needle:?}, got: {e3}"
+            );
+        }
+
         let scratch = std::env::temp_dir().join(format!(
             "gladius-chromium-cache-probe-{}",
             std::process::id()
         ));
-        let exe = scratch
+        let shell_exe = scratch
             .join(format!("{PINNED_CHROMIUM_VERSION}-{PINNED_ZIP_SHORT8}"))
             .join(CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
-        std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("plant cache");
-        std::fs::write(&exe, b"probe").expect("plant exe");
+        std::fs::create_dir_all(shell_exe.parent().expect("exe parent")).expect("plant cache");
+        std::fs::write(&shell_exe, b"probe").expect("plant exe");
         std::env::set_var("GLADIUS_CHROMIUM_CACHE", &scratch);
-        assert_eq!(find_chromium().expect("planted cache must win"), exe);
+        assert_eq!(
+            find_chromium(shell_headless).expect("planted shell cache must win"),
+            shell_exe
+        );
+        let scratch_full = scratch
+            .join(format!(
+                "{PINNED_CHROMIUM_VERSION}-{PINNED_FULL_CHROMIUM_ZIP_SHORT8}"
+            ))
+            .join(FULL_CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let e = find_chromium(full_headless)
+            .expect_err("shell cache must never satisfy chromium (no cross-engine fallback)");
+        assert!(
+            e.contains(&scratch_full.display().to_string()),
+            "chromium reports its own missing path, got: {e}"
+        );
+
+        let full_exe = scratch_full;
+        std::fs::create_dir_all(full_exe.parent().expect("full exe parent")).expect("plant full");
+        std::fs::write(&full_exe, b"probe").expect("plant full exe");
+        assert_eq!(
+            find_chromium(full_headless).expect("planted full cache must win"),
+            full_exe
+        );
+        assert_eq!(
+            find_chromium(full_headed).expect("planted full cache serves headed"),
+            full_exe
+        );
         std::fs::remove_dir_all(&scratch).ok();
+        std::fs::remove_dir_all(&explicit_dir).ok();
     }
 
     #[test]
@@ -5332,34 +5838,113 @@ mod tests {
         let man_text = std::fs::read_to_string(root.join("scripts/chromium-manifest.json"))
             .expect("read chromium-manifest.json");
         let man: Value = serde_json::from_str(&man_text).expect("manifest parses");
-        let ver = man
-            .get("browser")
-            .and_then(|b| b.get("version"))
+        let browser = man.get("browser").expect("manifest browser object");
+        let full = man
+            .get("fullChromium")
+            .expect("manifest fullChromium object");
+        let ver = browser
+            .get("version")
             .and_then(|v| v.as_str())
             .expect("manifest browser.version");
-        let sha = man
-            .get("browser")
-            .and_then(|b| b.get("asset"))
+        let full_ver = full
+            .get("version")
+            .and_then(|v| v.as_str())
+            .expect("manifest fullChromium.version");
+        let sha = browser
+            .get("asset")
             .and_then(|a| a.get("sha256"))
             .and_then(|s| s.as_str())
             .expect("manifest browser.asset.sha256");
+        let full_sha = full
+            .get("asset")
+            .and_then(|a| a.get("sha256"))
+            .and_then(|s| s.as_str())
+            .expect("manifest fullChromium.asset.sha256");
+        let full_asset = full
+            .get("asset")
+            .and_then(|a| a.get("name"))
+            .and_then(|s| s.as_str())
+            .expect("manifest fullChromium.asset.name");
         let short8 = &sha[..8];
+        let full_short8 = &full_sha[..8];
         assert_eq!(
             PINNED_CHROMIUM_VERSION, ver,
-            "runtime pin drift: src/browser.rs PINNED_CHROMIUM_VERSION != manifest version"
+            "runtime pin drift: src/browser.rs PINNED_CHROMIUM_VERSION != manifest browser.version"
+        );
+        assert_eq!(
+            PINNED_CHROMIUM_VERSION, full_ver,
+            "runtime pin drift: shared version != manifest fullChromium.version"
         );
         assert_eq!(
             PINNED_ZIP_SHORT8, short8,
-            "runtime pin drift: src/browser.rs PINNED_ZIP_SHORT8 != manifest sha256[..8]"
+            "runtime pin drift: PINNED_ZIP_SHORT8 != manifest browser sha256[..8]"
         );
-        let expected_frag = format!("{ver}-{short8}");
-        let probe = std::path::PathBuf::from("/probe-cache")
-            .join(format!("{PINNED_CHROMIUM_VERSION}-{PINNED_ZIP_SHORT8}"))
-            .join(CHROMIUM_EXE_REL.replace('/', std::path::MAIN_SEPARATOR_STR));
-        assert!(
-            probe.to_string_lossy().contains(&expected_frag),
-            "runtime expected path {probe:?} must carry the manifest pin {expected_frag}"
+        assert_eq!(
+            PINNED_FULL_CHROMIUM_ZIP_SHORT8, full_short8,
+            "runtime pin drift: PINNED_FULL_CHROMIUM_ZIP_SHORT8 != manifest fullChromium sha256[..8]"
         );
+        assert_eq!(
+            browser.get("root").and_then(|r| r.as_str()),
+            CHROMIUM_EXE_REL.split('/').next(),
+            "shell manifest root must match runtime exe rel"
+        );
+        assert_eq!(
+            full.get("root").and_then(|r| r.as_str()),
+            FULL_CHROMIUM_EXE_REL.split('/').next(),
+            "fullChromium manifest root must match runtime exe rel"
+        );
+        for (record, exe_rel) in [
+            ("browser", CHROMIUM_EXE_REL),
+            ("fullChromium", FULL_CHROMIUM_EXE_REL),
+        ] {
+            let obj = man.get(record).expect("manifest record");
+            let root_name = obj.get("root").and_then(|r| r.as_str()).expect("root");
+            let file_name = exe_rel.rsplit('/').next().expect("exe name");
+            assert_eq!(
+                exe_rel,
+                format!("{root_name}/{file_name}"),
+                "{record}: runtime exe rel must sit under manifest root"
+            );
+            let files = obj
+                .get("files")
+                .and_then(|f| f.as_array())
+                .expect("manifest files array");
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.get("name").and_then(|n| n.as_str()) == Some(exe_rel)),
+                "{record}: manifest files must list {exe_rel}"
+            );
+        }
+        for (label, record, ver, short8, exe_rel) in [
+            (
+                "shell",
+                "browser",
+                PINNED_CHROMIUM_VERSION,
+                PINNED_ZIP_SHORT8,
+                CHROMIUM_EXE_REL,
+            ),
+            (
+                "full chromium",
+                "fullChromium",
+                PINNED_CHROMIUM_VERSION,
+                PINNED_FULL_CHROMIUM_ZIP_SHORT8,
+                FULL_CHROMIUM_EXE_REL,
+            ),
+        ] {
+            let expected_frag = format!("{ver}-{short8}");
+            let probe = std::path::PathBuf::from("/probe-cache")
+                .join(format!("{ver}-{short8}"))
+                .join(exe_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            assert!(
+                probe.to_string_lossy().contains(&expected_frag),
+                "{label}: runtime expected path {probe:?} must carry the manifest pin {expected_frag}"
+            );
+            assert!(
+                man.get(record).is_some(),
+                "{label}: manifest record {record} present"
+            );
+        }
         let ps1 = std::fs::read_to_string(root.join("scripts/fetch-chromium.ps1"))
             .expect("read fetch-chromium.ps1");
         assert!(
@@ -5368,7 +5953,19 @@ mod tests {
         );
         assert!(
             ps1.to_lowercase().contains(&sha.to_lowercase()),
-            "fetch-chromium.ps1 pin drift: missing zip sha256 {sha}"
+            "fetch-chromium.ps1 pin drift: missing shell zip sha256 {sha}"
+        );
+        assert!(
+            ps1.to_lowercase().contains(&full_sha.to_lowercase()),
+            "fetch-chromium.ps1 pin drift: missing fullChromium zip sha256 {full_sha} (dual-engine provisioner must carry both pins)"
+        );
+        assert!(
+            ps1.contains(full_asset),
+            "fetch-chromium.ps1 pin drift: missing fullChromium asset name {full_asset}"
+        );
+        assert!(
+            ps1.to_lowercase().contains("-engine") || ps1.to_lowercase().contains("$engine"),
+            "fetch-chromium.ps1 pin drift: missing -Engine provisioner selector"
         );
     }
 

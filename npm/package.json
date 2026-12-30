@@ -1,7 +1,7 @@
 {
   "name": "gladius-mcp",
   "version": "0.10.1",
-  "description": "Gladius Flash: an ultra-light headless-browser MCP server over CDP with 14 typed tools, pinned Chromium, and dual-era MCP (2026-07-28 + legacy initialize).",
+  "description": "Gladius Flash: an ultra-light browser-use MCP server over CDP with 14 typed tools, dual pinned Chrome-for-Testing engines (default headless shell plus opt-in full Chromium headless/headed), and dual-era MCP (2026-07-28 + legacy initialize).",
   "keywords": [
     "opencode",
     "gladius",
@@ -18,7 +18,10 @@
     "rust",
     "web-testing",
     "accessibility-tree",
-    "deterministic-screenshots"
+    "deterministic-screenshots",
+    "headed-browser",
+    "chrome-headless-shell",
+    "full-chromium"
   ],
   "license": "MIT",
   "repository": {

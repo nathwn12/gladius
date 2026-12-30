@@ -29,13 +29,17 @@ node scripts/prepare-release.mjs --commit $commit --out target/release-candidate
 
 The output directory must not exist. A failed gate produces no publishable receipt.
 Logs go to standard output; capture them outside the output directory if needed.
-The command checks history/version derivation, formatting, clippy, pinned browser
-provisioning and every provisioned browser file, locked release build, browser-free
-unit tests, attribution, final tarball preflight and fresh-profile install/boot.
+The command checks history/version derivation, formatting, clippy, provisioning of
+both pinned browser engines and every provisioned browser file, locked release build,
+browser-free unit tests, attribution, final tarball preflight and fresh-profile
+install/boot.
 The browser-dependent suites (`cargo test --locked`, `cargo test --release --locked`
 and `target\release\gladius.exe selftest`) run with the same commands and toolchain
-in the advisory `test` job of `ci.yml` on pull requests: job-level
-`continue-on-error`, a report to `$GITHUB_STEP_SUMMARY`, and never on the publish path.
+in the advisory `env-suites` job of `ci.yml` after provisioning both pinned engines
+(`-Engine all`): job-level `continue-on-error`, a report to
+`$GITHUB_STEP_SUMMARY`, and never on the publish path. The required `test` job runs
+the real browser-free unit tests and guard suites (`--bin gladius`, `no_console_flash`,
+`claims`) plus MCP conformance.
 It packs once, stages the built runtime ZIP into the package's `bin/`, and tests that
 exact tarball against that exact ZIP. It does not edit tracked manifests or close the
 working tree's changelog.
@@ -43,11 +47,12 @@ working tree's changelog.
 `release-receipt.json` records the exact commit, version, required passing checks,
 and artifact sizes and SHA-256 values. Retain its separately printed SHA-256.
 The receipt is a local assertion, not independent evidence that CI built the executable.
-The build provisions a fresh browser inside its owned work directory, never the
-shared cache. Ambient Gladius engine/browser overrides are scrubbed. The cleanroom
-installs the staged tarball with no external bundle override, so it proves the
-bundled runtime provisions from the tarball a stranger receives; the browser is
-still fetched from Google into a fresh profile, and no browser bytes are bundled.
+The build provisions fresh copies of both pinned engines inside its owned work
+directory, never the shared cache. Ambient Gladius engine/browser overrides are
+scrubbed. The cleanroom installs the staged tarball with no external bundle override,
+so it proves the bundled runtime provisions from the tarball a stranger receives; the
+selected browser is still fetched from Google into a fresh profile, and no browser
+bytes are bundled.
 
 ## Stage once, then rehearse once
 
@@ -81,7 +86,7 @@ Read the staging run's result and ID. Dispatch `release.yml` on `main` with
 Inputs are assertions, not build instructions. The publisher checks the staging
 workflow path, main branch, exact SHA, successful conclusion, receipt, every staged
 byte, packaged manifest and executable, the bundled runtime ZIP inside the tarball,
-notes, browser pin, registry integrity conflicts and existing version-tag binding.
+notes, both browser pins, registry integrity conflicts and existing version-tag binding.
 Its only npm dry run is `npm publish <exact-tarball> --dry-run --ignore-scripts`.
 
 A dry run makes no tag or registry writes; no GitHub Release page exists to touch.

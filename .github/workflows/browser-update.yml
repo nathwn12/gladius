@@ -2,13 +2,15 @@
 #
 # What it does: resolves the newest Stable Chrome-for-Testing build via
 # scripts/fetch-chromium.ps1 -Check (download nothing), then runs
-# scripts/fetch-chromium.ps1 -Update. If Stable moved, -Update downloads the
-# new win64 chrome-headless-shell zip, recomputes scripts/chromium-manifest.json
-# from the real files, updates the pin constants in scripts/fetch-chromium.ps1
-# AND the runtime pin constants in src/browser.rs in the same pass (validated
-# there; the `pinned_runtime_matches_manifest` unit test re-validates on
-# every suite run), and this workflow opens (or updates) a pull request with
-# those three files.
+# scripts/fetch-chromium.ps1 -Update -Engine all. If Stable moved, -Update downloads the
+# new win64 chrome-headless-shell and full Chromium zips (-Engine all),
+# recomputes scripts/chromium-manifest.json from the real files, updates the pin
+# constants in scripts/fetch-chromium.ps1 AND the runtime pin constants in
+# src/browser.rs in the same pass (validated there; the
+# `pinned_runtime_matches_manifest` unit test re-validates on every suite run),
+# syncs both engine records into npm/engine-manifest.json so the two manifests
+# stay identical, and this workflow opens (or updates) a pull request with
+# those four files.
 # A human lands the bump through the suite and the e2e before any release;
 # this workflow NEVER merges, never tags, never publishes.
 #
@@ -42,28 +44,35 @@ jobs:
       - name: check for new Stable (no download)
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/fetch-chromium.ps1 -Check
-      - name: update manifest if Stable moved
+      - name: update both engine pins if Stable moved
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-chromium.ps1 -Update
+        run: powershell -ExecutionPolicy Bypass -File scripts/fetch-chromium.ps1 -Update -Engine all
+      - name: sync npm engine manifest with both updated records
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e "const fs=require('fs');const src=JSON.parse(fs.readFileSync('scripts/chromium-manifest.json','utf8'));const p='npm/engine-manifest.json';const npm=JSON.parse(fs.readFileSync(p,'utf8'));npm.browser=src.browser;npm.fullChromium=src.fullChromium;fs.writeFileSync(p,JSON.stringify(npm,null,4)+'\n');"
       - name: open or update bump PR
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          git diff --quiet -- scripts/chromium-manifest.json scripts/fetch-chromium.ps1 src/browser.rs
+          git diff --quiet -- scripts/chromium-manifest.json npm/engine-manifest.json scripts/fetch-chromium.ps1 src/browser.rs
           if ($LASTEXITCODE -eq 0) {
-            Write-Host 'browser-update: manifest+script+runtime unchanged; no PR.'
+            Write-Host 'browser-update: manifests+script+runtime unchanged; no PR.'
             exit 0
           }
           $man = Get-Content scripts/chromium-manifest.json -Raw | ConvertFrom-Json
-          $newVer = $man.browser.version
+          $shellVer = $man.browser.version
+          $fullVer = $man.fullChromium.version
+          $bump = if ($shellVer -eq $fullVer) { "pinned browser engines to {0}" -f $shellVer } else { "pinned browsers to shell {0} / chromium {1}" -f $shellVer, $fullVer }
           $branch = 'bot/browser-update'
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
           git checkout -B $branch
-          git add scripts/chromium-manifest.json scripts/fetch-chromium.ps1 src/browser.rs
-          git commit -m ("chore(browser): bump chrome-headless-shell to {0}" -f $newVer)
+          git add scripts/chromium-manifest.json npm/engine-manifest.json scripts/fetch-chromium.ps1 src/browser.rs
+          git commit -m ("chore(browser): bump {0}" -f $bump)
           # A previous month's PR may still be open and unmerged, so the bot
           # branch has diverged from a fresh checkout of main. Fetch its tip
           # and force-with-lease: this updates the PR and still refuses a
@@ -75,10 +84,10 @@ jobs:
           $existing = ''
           try { $existing = gh pr view $branch --json number --jq '.number' 2>$null } catch { $existing = '' }
           if ([string]::IsNullOrWhiteSpace($existing)) {
-            gh pr create --base main --head $branch --title ("chore(browser): bump chrome-headless-shell to {0}" -f $newVer) --body (@(
-              ("Automated monthly bump to CfT Stable {0}." -f $newVer),
+            gh pr create --base main --head $branch --title ("chore(browser): bump {0}" -f $bump) --body (@(
+              ("Automated monthly bump of both pinned engines to CfT Stable: chrome-headless-shell {0}, full Chromium {1}." -f $shellVer, $fullVer),
               '',
-              'Update path: scripts/fetch-chromium.ps1 -Check / -Update recomputed scripts/chromium-manifest.json from the real downloaded files (CfT carries no hashes; the manifest is our integrity root).',
+              'Update path: scripts/fetch-chromium.ps1 -Check / -Update -Engine all recomputed scripts/chromium-manifest.json from the real downloaded files and synced both records into npm/engine-manifest.json (CfT carries no hashes; the manifest is our integrity root).',
               '',
               'Rule: land this through the suite and the e2e before any release. This workflow never merges, tags, or publishes.'
             ) -join "`n")

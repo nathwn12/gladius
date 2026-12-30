@@ -27,26 +27,26 @@
 Rules: tools are **dumb primitives** - no planner, no LLM, no judgement-retries in the server
 (RESEARCH rule 7). Selector grammar is deliberately tiny; anything fancier goes through `evaluate`.
 
-## 2. Backend: one owned engine, plus explicit attach (swap the engine, keep the contract)
+## 2. Backend: two owned pinned engines, plus explicit attach (swap the engine, keep the contract)
 
 | Tier | Backend | When | Notes |
 | --- | --- | --- | --- |
-| **Tier 0 (only launch)** | owned pinned Chromium (`chrome-headless-shell`) | now | versioned cache under `%LOCALAPPDATA%\gladius\chromium\`, provisioned by `scripts/fetch-chromium.ps1` (pinned 156.0.8078.80, self-hashed manifest). Headless-only (owner decision 2026-10-17, no headed path). Launched as `chrome-headless-shell --headless --remote-debugging-port <free> --user-data-dir <private> --no-first-run --no-default-browser-check --disable-backgrounding-occluded-Windows --disable-renderer-backgrounding --disable-background-timer-throttling --remote-allow-origins <http://127.0.0.1>:<port> about:blank`, readiness via `GET /json/version`. The three `--disable-*` flags exist so a tab that is NOT the active page still renders, still screenshots and still runs its timers (asserted by the selftest). Full pin record: `docs/CHROMIUM.md`, launch contract: `docs/ENGINE.md`. |
+| **Tier 0 (only launch)** | owned pinned Chromium: `shell` (`chrome-headless-shell`, default) or `chromium` (full `chrome-win64\chrome.exe`, opt-in) | now | per-engine versioned cache under `%LOCALAPPDATA%\gladius\chromium\`, provisioned by `scripts/fetch-chromium.ps1 -Engine shell|chromium|all` (both pinned 156.0.8078.80, self-hashed manifest records `browser` and `fullChromium`). Shell is headless-only; full Chromium is headless by default and headed only when explicitly requested (`--headed`/`GLADIUS_HEADED=1`); shell+headed is refused with `invalid_args`. Launched with `--remote-debugging-port <free> --user-data-dir <private> --no-first-run --no-default-browser-check --disable-backgrounding-occluded-Windows --disable-renderer-backgrounding --disable-background-timer-throttling --remote-allow-origins <http://127.0.0.1>:<port> about:blank` plus `--headless` for shell and headless full Chromium (omitted only for headed full Chromium), readiness via `GET /json/version`. The three `--disable-*` flags exist so a tab that is NOT the active page still renders, still screenshots and still runs its timers (asserted by the selftest). Full pin record: `docs/CHROMIUM.md`, launch contract: `docs/ENGINE.md`. |
 | **Tier 1 (rejected)** | Lightpanda no-render | — | Rejected: no Windows target; AGPL-3.0 §13-only; text-only raster. |
 
-No full-Chrome tier: there is no headed path and none is planned - the shell
-artifact cannot go headed and that is a property we rely on; a fallback can
-never be a relic or someone else's.
+Only these two owned pins are launchable; there is no ambient/system browser tier
+and no cross-engine fallback. Full Chromium is opt-in, never automatic, and the
+shell default cannot go headed.
 
 Selection: `GLADIUS_CDP_URL` to **attach** to an existing endpoint instead of
 launching (RESEARCH rule 5) — BUILT 2026-10-11: `ws://`/`wss://` connects
 directly, `http://`/`https://` resolves via `GET <base>/json/version`; the
 session/target flow after the connect is shared with the launch path —
-otherwise the owned Chromium launch (the only launchable engine;
-`GLADIUS_CHROMIUM` overrides the browser path,
-`GLADIUS_CHROMIUM_CACHE` overrides the cache root). A headed request
-(`GLADIUS_HEADED`, `--headed`) fails closed with an explicit unsupported
-error. Ownership: an attached engine
+otherwise the selected owned Chromium launch (`--engine shell|chromium` / `GLADIUS_ENGINE`,
+default `shell`; `GLADIUS_CHROMIUM` overrides the browser path and must match the
+selected engine/mode; `GLADIUS_CHROMIUM_CACHE` overrides the cache root). A headed
+request (`GLADIUS_HEADED`, `--headed`) selects full Chromium headed, or fails closed
+with typed `invalid_args` when `shell` was explicitly selected. Ownership: an attached engine
 is NOT ours — `close` detaches the session
 gladius opened and never kills, never sweeps. `GLADIUS_BACKEND_CAPS` declares `render`
 (default) or `dom-only` (no rendering pipeline: `screenshot` refuses, never fakes).
@@ -149,12 +149,13 @@ running by design - no `kill_tree`, no pid kill, nothing deleted.
 
 The hard constraint behind every one of these tools: **zero OS cursor
 movement, zero OS keyboard injection, zero focus stealing, zero visible
-window or terminal for the owned engine.** Everything rides CDP against an
-owned `chrome-headless-shell`, which cannot go headed at all. The one
-qualification is the explicit attach seam: an engine the user started
-(`GLADIUS_CDP_URL`) is theirs and not headless by construction, so
-gladius opens no tab there. gladius itself never
-raises, focuses or moves a window on any path.
+window or terminal for the owned engine.** Everything rides CDP against an owned pinned
+exe; the default `chrome-headless-shell` cannot go headed at all, and full Chromium
+opens a window only when headed was explicitly requested. The one qualification is
+the explicit attach seam: an engine the user started (`GLADIUS_CDP_URL`) is theirs
+and not headless by construction, so gladius opens no tab there. Apart from the
+explicitly requested headed full Chromium window, gladius itself never raises,
+focuses or moves a window on any path.
 
 - **Exact input, no animation.** `click` resolves the box centre as a float
   (sub-pixel) and dispatches `mousePressed` + `mouseReleased` at that point -

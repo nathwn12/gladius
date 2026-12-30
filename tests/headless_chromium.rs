@@ -1,7 +1,8 @@
-//! Headless-only Chromium assertions on the owned pinned engine: every test
-//! drives the real MCP surface against `chrome-headless-shell` (resolved
-//! from the versioned cache with no env override) and proves one property of
-//! the launch contract. Each test owns its server process(es) and reaps them.
+//! Owned pinned two-engine Chromium assertions: default tests drive the
+//! real MCP surface against `chrome-headless-shell` (resolved from the
+//! versioned cache with no env override); full-Chromium headless and headed
+//! tests opt in via `GLADIUS_ENGINE=chromium` against the pinned cache. Each
+//! test owns its server process(es) and reaps them.
 //!
 //! - `headless_owned_e2e_navigate_snapshot_screenshot`: initialize lists 25
 //!   tools; navigate a local file; snapshot returns a non-empty tree with the
@@ -35,7 +36,7 @@ use std::time::{Duration, Instant};
 
 mod common;
 
-use common::pinned_chromium_exe;
+use common::{pinned_chromium_exe, pinned_engine_exe, pinned_full_chromium_exe};
 use serde_json::{json, Value};
 
 fn fixture(name: &str) -> String {
@@ -55,9 +56,13 @@ struct Client {
 
 impl Client {
     fn spawn_with_env(envs: &[(&str, &str)]) -> Self {
+        Self::spawn_with_args_env(&["mcp"], envs)
+    }
+
+    fn spawn_with_args_env(args: &[&str], envs: &[(&str, &str)]) -> Self {
         let bin = env!("CARGO_BIN_EXE_gladius");
         let mut cmd = Command::new(bin);
-        cmd.arg("mcp")
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -261,6 +266,77 @@ fn shell_windows() -> Vec<(u32, i64)> {
             Some((a.parse::<u32>().ok()?, b.parse::<i64>().ok()?))
         })
         .collect()
+}
+
+/// Run a read-only PowerShell query windowless and return stdout.
+fn run_powershell(script: &str) -> String {
+    let mut q = Command::new("powershell");
+    q.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        q.creation_flags(0x08000000);
+    }
+    let out = match q.spawn().and_then(|c| c.wait_with_output()) {
+        Ok(o) => o,
+        Err(_) => return String::new(),
+    };
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `(pid:name)` for direct child browser processes of `parent_pid` (read-only).
+fn chrome_processes_of(parent_pid: u32) -> Vec<String> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_pid}\" | Where-Object {{ $_.Name -match '^(chrome|chrome-headless-shell)\\.exe$' }} | ForEach-Object {{ \"$($_.ProcessId):$($_.Name)\" }}"
+    );
+    run_powershell(&script)
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Run the gladius CLI expecting it to exit on its own; returns `(code, stderr)`.
+fn run_cli_exit(args: &[&str], envs: &[(&str, &str)]) -> (i32, String) {
+    let bin = env!("CARGO_BIN_EXE_gladius");
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().expect("spawn gladius cli");
+    let t0 = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("try_wait gladius cli") {
+            Some(status) => break status,
+            None if t0.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            None => {
+                child.kill().ok();
+                panic!("gladius cli {args:?} did not exit (still serving)");
+            }
+        }
+    };
+    let mut stderr = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut stderr);
+    }
+    (status.code().unwrap_or(-1), stderr)
+}
+
+fn profile_record_path(owner_pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("gladius-{owner_pid}.json"))
 }
 
 fn json_version(port: u16) -> Option<Value> {
@@ -715,14 +791,89 @@ fn headless_console_log_leg_is_live() {
     finish(c);
 }
 
+fn assert_owned_init(init: &Value, engine: &str, mode: &str) {
+    assert_eq!(
+        init.get("serverInfo").and_then(|s| s.get("backend")),
+        Some(&json!("chromium")),
+        "owned backend reports chromium: {init}"
+    );
+    assert_eq!(
+        init.get("serverInfo").and_then(|s| s.get("engine")),
+        Some(&json!(engine)),
+        "serverInfo engine={engine}: {init}"
+    );
+    assert_eq!(
+        init.get("serverInfo").and_then(|s| s.get("mode")),
+        Some(&json!(mode)),
+        "serverInfo mode={mode}: {init}"
+    );
+}
+
+fn assert_full_engine_missing(nav: &Value, exe: &std::path::Path) {
+    assert!(
+        nav.get("isError").is_some(),
+        "missing full Chromium pin refuses: {nav}"
+    );
+    let t = content_text(nav);
+    for needle in [
+        "engine 'chromium'".to_string(),
+        exe.display().to_string(),
+        "scripts/fetch-chromium.ps1 -Engine chromium".to_string(),
+    ] {
+        assert!(
+            t.contains(&needle),
+            "missing full Chromium error must name {needle:?}, got: {t}"
+        );
+    }
+    assert!(
+        t.contains("pinned 156.0.8078.80"),
+        "missing full Chromium error names pin version, got: {t}"
+    );
+}
+
+fn wait_until(mut cond: impl FnMut() -> bool, ms: u64) -> bool {
+    let t0 = Instant::now();
+    loop {
+        if cond() {
+            return true;
+        }
+        if t0.elapsed() >= Duration::from_millis(ms) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_for_log(c: &Client, needles: &[&str]) -> String {
+    let mut seen = Vec::new();
+    for _ in 0..50 {
+        seen.extend(c.stderr_drain());
+        let joined = seen.join("\n");
+        if needles.iter().all(|n| joined.contains(n)) {
+            return joined;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!(
+        "expected logs {:?} not seen; got:\n{}",
+        needles,
+        seen.join("\n")
+    );
+}
+
 #[test]
-fn headless_headed_request_fails_closed() {
-    let mut c = Client::spawn_with_env(&[("GLADIUS_HEADED", "1")]);
+fn shell_headed_request_refuses_before_spawn() {
+    let mut c = Client::spawn_with_env(&[("GLADIUS_ENGINE", "shell"), ("GLADIUS_HEADED", "1")]);
     let spid = c.pid();
-    c.result(
+    let init = c.result(
         "initialize",
         json!({"protocolVersion": "2025-06-18"}),
         Duration::from_secs(30),
+    );
+    assert_eq!(
+        init.get("serverInfo").and_then(|s| s.get("backend")),
+        Some(&json!("chromium")),
+        "owned backend stays chromium: {init}"
     );
     let nav = c.call(
         "navigate",
@@ -731,44 +882,329 @@ fn headless_headed_request_fails_closed() {
     );
     assert!(
         nav.get("isError").is_some(),
-        "headed navigate refuses: {nav}"
+        "shell + headed navigate refuses: {nav}"
+    );
+    let code = nav
+        .get("structuredContent")
+        .and_then(|s| s.get("code"))
+        .and_then(|c| c.as_str());
+    assert_eq!(
+        code,
+        Some("invalid_args"),
+        "typed invalid_args error: {nav}"
     );
     let t = content_text(&nav);
     assert!(
-        t.contains("headless-only") || t.contains("not supported"),
-        "explicit unsupported error, got: {t}"
+        t.contains("shell") && t.contains("headed"),
+        "refusal names shell and headed, got: {t}"
+    );
+    assert!(
+        t.contains("GLADIUS_ENGINE=chromium"),
+        "refusal suggests GLADIUS_ENGINE=chromium, got: {t}"
     );
     assert!(
         profile_dirs(spid).is_empty(),
-        "headed refusal launched nothing: {:?}",
+        "shell+headed refusal created no profile: {:?}",
         profile_dirs(spid)
     );
+    assert!(
+        !profile_record_path(spid).exists(),
+        "shell+headed refusal wrote no pid record"
+    );
+    let mut procs = chrome_processes_of(spid);
+    assert!(
+        wait_until(
+            || {
+                procs = chrome_processes_of(spid);
+                procs.is_empty()
+            },
+            500
+        ),
+        "shell+headed refusal spawned no browser process: {procs:?}"
+    );
+    shutdown(c);
+}
+
+#[test]
+fn cli_rejects_bad_engine_and_unknown_flags_with_exit_2() {
+    let (code, err) = run_cli_exit(&["mcp", "--engine", "bogus"], &[]);
+    assert_eq!(code, 2, "CLI --engine bogus exits 2; stderr: {err}");
+    for needle in ["invalid_args", "--engine", "shell", "chromium"] {
+        assert!(
+            err.contains(needle),
+            "CLI --engine bogus stderr names {needle:?}: {err}"
+        );
+    }
+    let (code, err) = run_cli_exit(&["mcp", "--engine=bogus"], &[]);
+    assert_eq!(code, 2, "CLI --engine=bogus exits 2; stderr: {err}");
+    assert!(err.contains("invalid_args"), "typed CLI error: {err}");
+
+    let (code, err) = run_cli_exit(&["mcp", "--bogus-flag"], &[]);
+    assert_eq!(code, 2, "unknown CLI flag exits 2; stderr: {err}");
+    assert!(err.contains("unknown flag"), "names unknown flag: {err}");
+
+    let (code, err) = run_cli_exit(&["mcp", "--engine", "shell", "--headed"], &[]);
+    assert_eq!(code, 2, "CLI shell + headed exits 2; stderr: {err}");
+    assert!(
+        err.contains("shell") && err.contains("headed") && err.contains("GLADIUS_ENGINE=chromium"),
+        "CLI shell+headed refusal names both and suggests chromium: {err}"
+    );
+}
+
+#[test]
+fn cli_accepts_engine_equals_and_headed_flags_before_serving() {
+    let mut c = Client::spawn_with_args_env(&["mcp", "--engine=chromium", "--headed"], &[]);
+    let init = c.result(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+        Duration::from_secs(30),
+    );
+    assert_owned_init(&init, "chromium", "headed");
     shutdown(c);
 
-    let bin = env!("CARGO_BIN_EXE_gladius");
-    let mut cmd = Command::new(bin);
-    cmd.arg("mcp")
-        .arg("--headed")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+    let mut d = Client::spawn_with_args_env(&["mcp", "headed"], &[]);
+    let init = d.result(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+        Duration::from_secs(30),
+    );
+    assert_owned_init(&init, "chromium", "headed");
+    shutdown(d);
+
+    let mut e = Client::spawn_with_args_env(&["mcp", "--engine", "shell"], &[]);
+    let init = e.result(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+        Duration::from_secs(30),
+    );
+    assert_owned_init(&init, "shell", "headless");
+    shutdown(e);
+}
+
+#[test]
+fn full_chromium_headless_engine_e2e() {
+    let exe = pinned_full_chromium_exe();
+    assert_eq!(
+        exe,
+        pinned_engine_exe("chromium"),
+        "engine-aware helper resolves the manifest fullChromium pin"
+    );
+    let mut c = Client::spawn_with_env(&[("GLADIUS_ENGINE", "chromium")]);
+    let spid = c.pid();
+    let init = c.result(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+        Duration::from_secs(30),
+    );
+    assert_owned_init(&init, "chromium", "headless");
+    if !exe.is_file() {
+        let nav = c.call(
+            "navigate",
+            json!({"url": fixture("fixture.html")}),
+            Duration::from_secs(60),
+        );
+        assert_full_engine_missing(&nav, &exe);
+        shutdown(c);
+        return;
     }
-    let mut child = cmd.spawn().expect("spawn headed cli");
-    let mut code: Option<i32> = None;
-    for _ in 0..50 {
-        if let Some(status) = child.try_wait().expect("try_wait headed cli") {
-            code = status.code();
+
+    let nav = c.call(
+        "navigate",
+        json!({"url": fixture("fixture.html")}),
+        Duration::from_secs(60),
+    );
+    assert!(
+        nav.get("isError").is_none(),
+        "full headless navigate ok: {nav}"
+    );
+    let snap = c.call("snapshot", json!({}), Duration::from_secs(30));
+    assert!(
+        snap.get("isError").is_none(),
+        "full headless snapshot ok: {snap}"
+    );
+    assert!(
+        content_text(&snap).contains("GLADIUS_MARKER_hello-12345"),
+        "full headless snapshot sees marker"
+    );
+    let ua = content_text(&c.call(
+        "evaluate",
+        json!({"expression": "navigator.userAgent"}),
+        Duration::from_secs(30),
+    ));
+    assert!(
+        ua.contains("HeadlessChrome/"),
+        "full Chromium headless UA carries HeadlessChrome token: {ua}"
+    );
+    let shot = c.call(
+        "screenshot",
+        json!({"inline": true}),
+        Duration::from_secs(60),
+    );
+    assert!(
+        shot.get("isError").is_none(),
+        "full headless screenshot ok: {shot}"
+    );
+    let data = shot
+        .get("content")
+        .and_then(|cc| cc.get(0))
+        .and_then(|i| i.get("data"))
+        .and_then(|d| d.as_str())
+        .unwrap_or("");
+    assert!(
+        data.starts_with("iVBORw0KGgo"),
+        "full headless screenshot PNG signature"
+    );
+    wait_for_log(&c, &["engine=chromium", "mode=headless"]);
+    assert!(
+        !profile_dirs(spid).is_empty(),
+        "full headless instance owns a private profile dir"
+    );
+    assert!(
+        profile_record_path(spid).is_file(),
+        "full headless pid record written at {}",
+        profile_record_path(spid).display()
+    );
+    let mut procs = Vec::new();
+    assert!(
+        wait_until(
+            || {
+                procs = chrome_processes_of(spid);
+                !procs.is_empty()
+            },
+            5000
+        ),
+        "full Chromium browser process is a child of the server"
+    );
+    assert!(
+        procs
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains("chrome.exe")),
+        "full engine runs chrome.exe tree: {procs:?}"
+    );
+    let closed = c.call("close", json!({}), Duration::from_secs(30));
+    assert!(
+        closed.get("isError").is_none(),
+        "full headless close ok: {closed}"
+    );
+    let mut cleaned = false;
+    for _ in 0..80 {
+        if profile_dirs(spid).is_empty()
+            && !profile_record_path(spid).exists()
+            && chrome_processes_of(spid).is_empty()
+        {
+            cleaned = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if code.is_none() {
-        child.kill().ok();
-        panic!("headed CLI flag did not fail closed (still running)");
+    assert!(
+        cleaned,
+        "chrome.exe tree reaped, profile swept, pid record removed: dirs={:?} record={} procs={:?}",
+        profile_dirs(spid),
+        profile_record_path(spid).exists(),
+        chrome_processes_of(spid)
+    );
+    shutdown(c);
+}
+
+#[test]
+fn full_chromium_headed_engine_e2e() {
+    let exe = pinned_full_chromium_exe();
+    let mut c = Client::spawn_with_env(&[("GLADIUS_ENGINE", "chromium"), ("GLADIUS_HEADED", "1")]);
+    let spid = c.pid();
+    let init = c.result(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+        Duration::from_secs(30),
+    );
+    assert_owned_init(&init, "chromium", "headed");
+    if !exe.is_file() {
+        let nav = c.call(
+            "navigate",
+            json!({"url": fixture("fixture.html")}),
+            Duration::from_secs(60),
+        );
+        assert_full_engine_missing(&nav, &exe);
+        shutdown(c);
+        return;
     }
-    assert_eq!(code, Some(2), "headed CLI exits 2");
+
+    let nav = c.call(
+        "navigate",
+        json!({"url": fixture("fixture.html")}),
+        Duration::from_secs(60),
+    );
+    assert!(
+        nav.get("isError").is_none(),
+        "full headed navigate ok: {nav}"
+    );
+    let snap = c.call("snapshot", json!({}), Duration::from_secs(30));
+    assert!(
+        snap.get("isError").is_none(),
+        "full headed snapshot ok: {snap}"
+    );
+    assert!(
+        content_text(&snap).contains("GLADIUS_MARKER_hello-12345"),
+        "full headed snapshot sees marker"
+    );
+    let ua = content_text(&c.call(
+        "evaluate",
+        json!({"expression": "navigator.userAgent"}),
+        Duration::from_secs(30),
+    ));
+    assert!(
+        ua.contains("Chrome/") && !ua.contains("HeadlessChrome/"),
+        "full Chromium headed UA has no HeadlessChrome token: {ua}"
+    );
+    wait_for_log(&c, &["engine=chromium", "mode=headed"]);
+    assert!(
+        !profile_dirs(spid).is_empty(),
+        "full headed instance owns a private profile dir"
+    );
+    assert!(
+        profile_record_path(spid).is_file(),
+        "full headed pid record written at {}",
+        profile_record_path(spid).display()
+    );
+    let mut procs = Vec::new();
+    assert!(
+        wait_until(
+            || {
+                procs = chrome_processes_of(spid);
+                !procs.is_empty()
+            },
+            5000
+        ),
+        "full Chromium headed process is a child of the server"
+    );
+    assert!(
+        procs
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains("chrome.exe")),
+        "full headed engine runs chrome.exe tree: {procs:?}"
+    );
+    let closed = c.call("close", json!({}), Duration::from_secs(30));
+    assert!(
+        closed.get("isError").is_none(),
+        "full headed close ok: {closed}"
+    );
+    let mut cleaned = false;
+    for _ in 0..80 {
+        if profile_dirs(spid).is_empty()
+            && !profile_record_path(spid).exists()
+            && chrome_processes_of(spid).is_empty()
+        {
+            cleaned = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        cleaned,
+        "headed chrome.exe tree reaped, profile swept, pid record removed: dirs={:?} record={} procs={:?}",
+        profile_dirs(spid),
+        profile_record_path(spid).exists(),
+        chrome_processes_of(spid)
+    );
+    shutdown(c);
 }

@@ -110,6 +110,11 @@ const scrubEnv = {
 };
 delete scrubEnv.GLADIUS_ENGINE_CACHE;
 delete scrubEnv.GLADIUS_ENGINE_BUNDLE;
+delete scrubEnv.GLADIUS_ENGINE;
+delete scrubEnv.GLADIUS_HEADED;
+delete scrubEnv.GLADIUS_CDP_URL;
+delete scrubEnv.GLADIUS_CHROMIUM;
+delete scrubEnv.GLADIUS_CHROMIUM_CACHE;
 if (tarball && bundle) {
   const bundleDir = path.join(tmp, 'bundle');
   fs.mkdirSync(bundleDir, { recursive: true });
@@ -295,13 +300,29 @@ if (!engineDir || !engineDir.startsWith(tmp)) {
   if (bundle) {
     console.log('cleanroom-check: the runtime bundle is local, but the boot still provisions Chromium from Google\'s Chrome-for-Testing endpoint (network-dependent)');
   }
-  const cdir = doctor?.browserCacheDir && String(doctor.browserCacheDir).startsWith(tmp)
-    ? doctor.browserCacheDir
-    : path.join(localAppData, 'gladius', 'chromium');
-  if (fs.existsSync(cdir) && countEntries(cdir) > 0) {
-    console.log(`cleanroom-check: chromium provisioned under scratch: ${cdir} (${dirSize(cdir)} bytes)`);
+  const engineCaches = doctor?.browsers && typeof doctor.browsers === 'object'
+    ? Object.entries(doctor.browsers).filter(([, info]) => info && typeof info === 'object')
+    : [];
+  if (engineCaches.length > 0) {
+    for (const [engine, info] of engineCaches) {
+      const cdir = info.cacheDir && String(info.cacheDir).startsWith(tmp)
+        ? info.cacheDir
+        : path.join(localAppData, 'gladius', 'chromium');
+      if (fs.existsSync(cdir) && countEntries(cdir) > 0) {
+        console.log(`cleanroom-check: chromium ${engine} cache provisioned under scratch: ${cdir} (${dirSize(cdir)} bytes)`);
+      } else {
+        console.log(`cleanroom-check: chromium ${engine} cache not provisioned under scratch`);
+      }
+    }
   } else {
-    console.log('cleanroom-check: chromium not provisioned under scratch');
+    const cdir = doctor?.browserCacheDir && String(doctor.browserCacheDir).startsWith(tmp)
+      ? doctor.browserCacheDir
+      : path.join(localAppData, 'gladius', 'chromium');
+    if (fs.existsSync(cdir) && countEntries(cdir) > 0) {
+      console.log(`cleanroom-check: chromium provisioned under scratch: ${cdir} (${dirSize(cdir)} bytes)`);
+    } else {
+      console.log('cleanroom-check: chromium not provisioned under scratch');
+    }
   }
 }
 

@@ -3,13 +3,16 @@
 //! never depend on an ambient or SHARED browser. Scans source text so the
 //! guarantee cannot silently regress.
 //!
-//! Intent (not a word ban): gladius owns exactly one pinned browser - the
-//! `chrome-headless-shell` build provisioned by `scripts/fetch-chromium.ps1`
-//! into the versioned cache and resolved ONLY via `GLADIUS_CHROMIUM` (explicit
-//! path) or `GLADIUS_CHROMIUM_CACHE`/`%LOCALAPPDATA%` (pinned cache root). A
-//! pinned, hash-verified browser we provision ourselves satisfies the intent;
-//! resolving a system install, a Playwright/Puppeteer shared cache, a bare
-//! binary off `PATH`, or the full headed `chrome-win64` artifact breaks it.
+//! Intent (not a word ban): gladius owns exactly two pinned browsers - the
+//! default `chrome-headless-shell` and the opt-in full Chromium - both
+//! provisioned by `scripts/fetch-chromium.ps1` into the versioned cache and
+//! resolved ONLY via `GLADIUS_CHROMIUM` (explicit path) or
+//! `GLADIUS_CHROMIUM_CACHE`/`%LOCALAPPDATA%` (pinned cache root). A pinned,
+//! hash-verified browser we provision ourselves satisfies the intent;
+//! resolving a system install, a Playwright/Puppeteer shared cache, or a bare
+//! binary off `PATH` breaks it. The owned pinned full-Chromium location
+//! `chrome-win64/chrome.exe` is allowed; any other `chrome.exe` or
+//! `chrome-win64` shape is not.
 
 use std::path::PathBuf;
 
@@ -83,12 +86,14 @@ fn every_test_spawn_is_windowless() {
 /// - `puppeteer` / `.cache/puppeteer`: Puppeteer's shared cache ditto.
 /// - `msedge`, `brave`: system browsers (headed-capable, someone else's).
 /// - `program files`: system install locations.
-/// - `chrome-win64`: the FULL headed-capable CfT artifact (never provisioned;
-///   only `chrome-headless-shell-win64` is ever used).
-/// - `chrome.exe` (bare): any ambient Chrome binary off `PATH` or an
-///   install dir. The owned `chrome-headless-shell.exe` never matches
-///   (after `chrome` comes `-headless`, not `.exe`), so this bites ambient
-///   resolutions without false-positiving on the pinned shell.
+/// - `chrome-win64`: the full CfT artifact root is allowed ONLY as the owned
+///   pinned relative shape `chrome-win64/chrome.exe`, which `scan_text`
+///   strips before matching; every other occurrence (a zip name, an ambient
+///   install, another exe under that root) stays forbidden.
+/// - `chrome.exe`: any bare full-Chrome binary off `PATH` or an install
+///   dir, after stripping the owned pinned `chrome-win64/chrome.exe` shape.
+///   `chrome-headless-shell.exe` never matches (after `chrome` comes
+///   `-headless`, not `.exe`).
 /// - `google/chrome/application`: the per-user install layout
 ///   (`%LOCALAPPDATA%/Google/Chrome/Application/chrome.exe`, no
 ///   `program files` in the path, which is why the `program files`
@@ -99,13 +104,14 @@ fn every_test_spawn_is_windowless() {
 ///   shared-cache-era knobs (`GLADIUS_CHROME`, `GLADIUS_BACKEND`).
 ///   `GLADIUS_BACKEND_CAPS` is the only legitimate `GLADIUS_BACKEND*` name
 ///   and is exempted before matching; `GLADIUS_CHROMIUM` /
-///   `GLADIUS_CHROMIUM_CACHE` are the owned knobs and never match these.
+///   `GLADIUS_CHROMIUM_CACHE` / `GLADIUS_ENGINE` are the owned knobs and
+///   never match these.
 /// - `--remote-debugging-pipe`: the piped transport with no HTTP surface
 ///   (the readiness poll cannot work on it).
 /// - `--no-sandbox`, `--disable-dev-shm-usage`: Windows-unsupported /
 ///   Linux-container flags that must never appear in our argv.
-/// - `--headless=new`, `--headless=old`: wrong headless selectors (the
-///   first is the full browser's flag, the second was removed at M132).
+/// - `--headless=new`, `--headless=old`: wrong headless selectors (only the
+///   bare `--headless` selector is allowed).
 fn forbidden_patterns() -> Vec<&'static str> {
     vec![
         "ms-playwright",
@@ -128,19 +134,78 @@ fn forbidden_patterns() -> Vec<&'static str> {
     ]
 }
 
+/// Bare browser executable names launched directly (off `PATH`) without the
+/// owned cache path. Matched on whitespace-stripped lowercase text so
+/// `Command::new("chrome")` / `which("chrome")` cannot slip through.
+fn bare_launch_patterns() -> Vec<&'static str> {
+    vec![
+        "command::new(\"chrome\"",
+        "command::new(\"chrome.exe\"",
+        "command::new(\"chromium\"",
+        "command::new(\"chrome-headless-shell\"",
+        "command::new(\"chrome-headless-shell.exe\"",
+        "which(\"chrome\"",
+        "which(\"chromium\"",
+        "where.exechrome",
+        "where.exe\"chrome\"",
+        "where.exe\"chrome.exe\"",
+    ]
+}
+
+/// Strip the owned pinned full-Chromium relative shape only where it is
+/// genuinely the owned shape: a bare relative literal/prose token, or a path
+/// under the pinned cache directory `<version>-16edb57d/`. An ambient
+/// absolute path such as `C:/tools/chrome-win64/chrome.exe` is left intact
+/// so the forbidden patterns still bite.
+fn strip_owned_full_shape(low: &str) -> String {
+    const OWNED: &str = "chrome-win64/chrome.exe";
+    let mut out = String::with_capacity(low.len());
+    let mut rest = low;
+    while let Some(pos) = rest.find(OWNED) {
+        let (before, after0) = rest.split_at(pos);
+        let after = &after0[OWNED.len()..];
+        let token_start = before.is_empty()
+            || before.ends_with(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | '(' | ',' | '[')
+            });
+        let pinned_dir = before.ends_with("-16edb57d/");
+        out.push_str(before);
+        if !(token_start || pinned_dir) {
+            out.push_str(OWNED);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn scan_text(name: &str, text: &str) -> Vec<String> {
     let mut hits = Vec::new();
     for (i, ln) in text.lines().enumerate() {
         let low = ln.to_lowercase().replace('\\', "/");
-        let scrubbed = low
-            .replace("gladius_backend_caps", "")
-            .replace("gladius_chromium_cache", "")
-            .replace("gladius_chromium", "");
+        let scrubbed = strip_owned_full_shape(
+            &low.replace("gladius_backend_caps", "")
+                .replace("gladius_chromium_cache", "")
+                .replace("gladius_chromium", ""),
+        );
+        let mut hit = None;
         for pat in forbidden_patterns() {
             if scrubbed.contains(pat) {
-                hits.push(format!("src/{name}:{}: [{pat}] {ln}", i + 1));
+                hit = Some(format!("src/{name}:{}: [{pat}] {ln}", i + 1));
                 break;
             }
+        }
+        if hit.is_none() {
+            let compact: String = scrubbed.chars().filter(|c| !c.is_whitespace()).collect();
+            for pat in bare_launch_patterns() {
+                if compact.contains(pat) {
+                    hit = Some(format!("src/{name}:{}: [{pat}] {ln}", i + 1));
+                    break;
+                }
+            }
+        }
+        if let Some(h) = hit {
+            hits.push(h);
         }
     }
     hits
@@ -170,7 +235,7 @@ fn self_containment_no_ambient_or_shared_browser_in_src() {
 }
 
 #[test]
-fn guard_bites_known_ambient_resolutions() {
+fn guard_bites_known_ambient_resolutions_and_bare_path_launches() {
     let bad_samples = [
         (
             "playwright cache",
@@ -185,6 +250,27 @@ fn guard_bites_known_ambient_resolutions() {
             "download chrome-win64.zip for headed use",
         ),
         ("bare chrome exe", "launch chrome.exe from PATH"),
+        (
+            "bare chrome exe Command::new",
+            r#"std::process::Command::new("chrome.exe").arg("--headless")"#,
+        ),
+        (
+            "bare chrome Command::new",
+            r#"std::process::Command::new("chrome").arg("--headless")"#,
+        ),
+        (
+            "bare chromium Command::new",
+            r#"std::process::Command::new("chromium")"#,
+        ),
+        (
+            "bare shell Command::new",
+            r#"std::process::Command::new("chrome-headless-shell.exe")"#,
+        ),
+        (
+            "which chrome PATH lookup",
+            r#"let p = which("chrome").unwrap();"#,
+        ),
+        ("where chrome PATH lookup", r#"run("where.exe chrome");"#),
         (
             "per-user chrome path",
             "AppData/Local/Google/Chrome/Application/chrome.exe",
@@ -212,8 +298,11 @@ fn guard_bites_known_ambient_resolutions() {
         "let exe = find_chromium()?;",
         "std::env::var(\"GLADIUS_CHROMIUM\")",
         "std::env::var(\"GLADIUS_CHROMIUM_CACHE\")",
+        "std::env::var(\"GLADIUS_ENGINE\")",
         "std::env::var(\"GLADIUS_BACKEND_CAPS\")",
         "155.0.8059.84-5ca590a4/chrome-headless-shell-win64/chrome-headless-shell.exe",
+        "156.0.8078.80-16edb57d/chrome-win64/chrome.exe",
+        r#"const FULL_CHROMIUM_EXE_REL: &str = "chrome-win64/chrome.exe";"#,
         "args.push(\"--headless\")",
     ];
     for sample in good_samples {
@@ -223,4 +312,20 @@ fn guard_bites_known_ambient_resolutions() {
             "guard false-positives on the owned shape: {sample:?}: {hits:?}"
         );
     }
+    // An ambient absolute path that merely happens to end in chrome.exe is
+    // still forbidden (only the owned pinned relative shape is exempt).
+    for ambient in [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Users\x\AppData\Local\Google\Chrome\Application\chrome.exe",
+        r"C:\tools\chrome-win64\chrome.exe",
+    ] {
+        assert!(
+            !scan_text("sample.rs", ambient).is_empty(),
+            "ambient full-chrome path must bite: {ambient}"
+        );
+    }
+    assert!(
+        !scan_text("sample.rs", r"C:\tools\chrome-win64\other.exe").is_empty(),
+        "other executable under a chrome-win64 dir must bite"
+    );
 }

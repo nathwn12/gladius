@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { verifyReceipt, requiredChecks, verifyArtifacts, validateBlobMap, releaseIdentity, releaseEnvironment, assembleRuntime, releasePreflight, resolveTagCommit, OfflineRefusal, versionTagName, verifyReleaseAppend, releaseNotes } from "./release-handoff.mjs";
+import { verifyReceipt, requiredChecks, verifyArtifacts, validateBlobMap, releaseIdentity, releaseEnvironment, assembleRuntime, releasePreflight, resolveTagCommit, OfflineRefusal, versionTagName, verifyReleaseAppend, releaseNotes, verifyEngineRecords } from "./release-handoff.mjs";
 import { mkdirSync, cpSync, existsSync, readdirSync } from "node:fs";
 
 test("handoff accepts exact bytes and refuses corruption, stale identity and incomplete gates", () => {
@@ -294,6 +294,138 @@ test("npm pack dry-run includes the runtime zip staged under bin/", { skip: proc
     const entry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
     const files = (entry.files ?? []).map((f) => f.path);
     assert.ok(files.includes(`bin/${name}`), `tarball missing bin/${name}: ${files.join(",")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("committed manifests carry identical dual-engine pin records with exe fields", () => {
+  const source = JSON.parse(readFileSync("scripts/chromium-manifest.json", "utf8"));
+  const packaged = JSON.parse(readFileSync("npm/engine-manifest.json", "utf8"));
+  for (const key of ["browser", "fullChromium"]) {
+    assert.ok(source[key], `chromium-manifest.json missing ${key}`);
+    assert.equal(typeof source[key].exe, "string", `${key}.exe missing`);
+    assert.ok(source[key].fileCount > 0 && source[key].files.length === source[key].fileCount, `${key} file list incomplete`);
+    assert.ok(source[key].files.some((f) => f.name === `${source[key].root}/${source[key].exe}`), `${key} exe not in files`);
+    assert.deepEqual(packaged[key], source[key], `engine-manifest ${key} drift`);
+  }
+  const pins = verifyEngineRecords(packaged, source);
+  assert.equal(pins.shell.version, source.browser.version);
+  assert.equal(pins.chromium.version, source.fullChromium.version);
+  assert.equal(pins.shell.exe, "chrome-headless-shell.exe");
+  assert.equal(pins.chromium.exe, "chrome.exe");
+  for (const key of ["browser", "fullChromium"]) {
+    const drift = structuredClone(packaged);
+    drift[key].asset.sha256 = "0".repeat(64);
+    assert.throws(() => verifyEngineRecords(drift, source), new RegExp(`${key} pin drift`));
+    const missing = structuredClone(packaged);
+    delete missing[key];
+    assert.throws(() => verifyEngineRecords(missing, source), new RegExp(`${key} pin missing`));
+  }
+});
+
+test("release notes name both pinned engines and attach skips browser provisioning", { skip: process.platform !== "win32" }, () => {
+  const notes = releaseNotes("0.8.1", "a".repeat(64));
+  assert.match(notes, /chrome-headless-shell/);
+  assert.match(notes, /full Chromium/);
+  assert.match(notes, /headed/);
+  const dir = mkdtempSync(join(tmpdir(), "gladius-attach-"));
+  try {
+    const stage = join(dir, "runtime");
+    mkdirSync(stage);
+    writeFileSync(join(stage, "gladius.exe"), "fixture executable bytes");
+    const zipName = "gladius-v0.8.3-windows-x86_64.zip";
+    const pkg = join(dir, "package");
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    cpSync("npm/bin", join(pkg, "bin"), { recursive: true });
+    cpSync("npm/package.json", join(pkg, "package.json"));
+    const zip = join(pkg, "bin", zipName);
+    assembleRuntime(stage, zip);
+    const manifest = JSON.parse(readFileSync("npm/engine-manifest.json", "utf8"));
+    const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    manifest.runtime.archive = { name: zipName, size: readFileSync(zip).length, sha256: hash(readFileSync(zip)) };
+    manifest.runtime.server.size = readFileSync(join(stage, "gladius.exe")).length;
+    manifest.runtime.server.sha256 = hash(readFileSync(join(stage, "gladius.exe")));
+    manifest.browser.asset.sha256 = "unpublished";
+    manifest.fullChromium.asset.sha256 = "unpublished";
+    writeFileSync(join(pkg, "engine-manifest.json"), JSON.stringify(manifest));
+    for (const extraEnv of [
+      { GLADIUS_CDP_URL: "ws://127.0.0.1:9/devtools/browser/fixture" },
+      { GLADIUS_CHROMIUM: join(dir, "explicit-browser.exe") },
+    ]) {
+      const tag = Object.keys(extraEnv)[0];
+      const cache = join(dir, `engine-${tag}`);
+      const browserCache = join(dir, `browser-${tag}`);
+      const result = spawnSync(process.execPath, [join(pkg, "bin/gladius-mcp.js")], {
+        env: {
+          ...releaseEnvironment(null),
+          OC_NO_NETWORK: "1",
+          GLADIUS_ENGINE_CACHE: cache,
+          GLADIUS_CHROMIUM_CACHE: browserCache,
+          ...extraEnv,
+        },
+        input: "", encoding: "utf8", windowsHide: true, timeout: 10000,
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /skipping browser provisioning|using explicit browser/);
+      assert.match(result.stderr, /cannot start|spawn /);
+      assert.doesNotMatch(result.stderr, /pinned browser archive hash|browser provisioning failed/);
+      assert.equal(existsSync(join(browserCache, "156.0.8078.80-10a77466")), false, "shell browser cache must not be provisioned");
+      assert.equal(existsSync(join(browserCache, "156.0.8078.80-16edb57d")), false, "full browser cache must not be provisioned");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("launcher doctor and version report both pins; shell+headed is refused before provisioning", () => {
+  const source = JSON.parse(readFileSync("scripts/chromium-manifest.json", "utf8"));
+  const doctor = spawnSync(process.execPath, ["npm/bin/gladius-mcp.js", "--doctor"], {
+    encoding: "utf8", windowsHide: true, timeout: 10000, env: releaseEnvironment(null),
+  });
+  assert.equal(doctor.status, 0, doctor.stderr);
+  const report = JSON.parse(doctor.stdout);
+  assert.equal(report.browsers.shell.version, source.browser.version);
+  assert.equal(report.browsers.chromium.version, source.fullChromium.version);
+  assert.equal(report.browsers.shell.exe, "chrome-headless-shell.exe");
+  assert.equal(report.browsers.chromium.exe, "chrome.exe");
+  assert.equal(report.selectedEngine, "shell");
+  assert.equal(report.fullChromium.exe, "chrome.exe");
+
+  const chromium = spawnSync(process.execPath, ["npm/bin/gladius-mcp.js", "--doctor", "--engine", "chromium"], {
+    encoding: "utf8", windowsHide: true, timeout: 10000, env: releaseEnvironment(null),
+  });
+  assert.equal(chromium.status, 0, chromium.stderr);
+  const cr = JSON.parse(chromium.stdout);
+  assert.equal(cr.selectedEngine, "chromium");
+  assert.match(cr.browserCacheDir, /156\.0\.8078\.80-16edb57d/);
+
+  const pkgVersion = JSON.parse(readFileSync("npm/package.json", "utf8")).version;
+  const version = spawnSync(process.execPath, ["npm/bin/gladius-mcp.js", "--version"], {
+    encoding: "utf8", windowsHide: true, timeout: 10000, env: releaseEnvironment(null),
+  });
+  assert.equal(version.status, 0, version.stderr);
+  assert.match(version.stdout, new RegExp(`^${pkgVersion.replace(/\./g, "\\.")}\\r?\\n`));
+  assert.match(version.stdout, new RegExp(`shell: ${source.browser.version.replace(/\./g, "\\.")}`));
+  assert.match(version.stdout, new RegExp(`chromium: ${source.fullChromium.version.replace(/\./g, "\\.")}`));
+
+  const dir = mkdtempSync(join(tmpdir(), "gladius-headed-"));
+  try {
+    const result = spawnSync(process.execPath, ["npm/bin/gladius-mcp.js"], {
+      env: {
+        ...releaseEnvironment(null),
+        OC_NO_NETWORK: "1",
+        GLADIUS_CHROMIUM_CACHE: join(dir, "browser"),
+        GLADIUS_ENGINE_CACHE: join(dir, "engine"),
+        GLADIUS_ENGINE: "shell",
+        GLADIUS_HEADED: "1",
+      },
+      input: "", encoding: "utf8", windowsHide: true, timeout: 10000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /headed mode requires the full Chromium engine/);
+    assert.equal(existsSync(join(dir, "browser")), false);
+    assert.equal(existsSync(join(dir, "engine")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

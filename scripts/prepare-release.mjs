@@ -40,7 +40,7 @@ try {
   });
   gate("fmt", () => run("cargo", ["fmt", "--check"]));
   gate("clippy", () => run("cargo", ["clippy", "--all-targets", "--locked", "--", "-D", "warnings"]));
-  gate("browser", () => run("pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/fetch-chromium.ps1"]));
+  gate("browser", () => run("pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/fetch-chromium.ps1", "-Engine", "all"]));
   gate("build", () => run("cargo", ["build", "--profile", "dist", "--locked"]));
   // Browser-dependent suites are advisory PR jobs in ci.yml, never release
   // gates: see release runs 43581582011 and 43580800393 for the selftest veto.
@@ -50,21 +50,44 @@ try {
   });
 
   const manifest = json("npm/engine-manifest.json");
-  manifest.browser = json("scripts/chromium-manifest.json").browser;
-  const browser = manifest.browser;
+  const pins = json("scripts/chromium-manifest.json");
+  manifest.browser = pins.browser;
+  manifest.fullChromium = pins.fullChromium;
   const provisioner = read("scripts/fetch-chromium.ps1").toString();
-  for (const value of [browser.version, browser.asset.url, browser.asset.sha256, browser.asset.size]) need(provisioner.includes(String(value)), "provisioner browser pin drift");
-  const cache = path.join(childEnv.GLADIUS_CHROMIUM_CACHE, `${browser.version}-${browser.asset.sha256.slice(0, 8)}`);
-  for (const entry of browser.files) {
-    const bytes = read(path.join(cache, entry.name));
-    need(bytes.length === entry.size && sha256(bytes) === entry.sha256, `browser file drift: ${entry.name}`);
+  const runtimePins = read("src/browser.rs").toString();
+  const caches = {};
+  for (const [recordName, record] of [["browser", pins.browser], ["fullChromium", pins.fullChromium]]) {
+    need(record && record.asset && record.root && record.exe, `${recordName} pin record incomplete`);
+    for (const value of [record.version, record.asset.name, record.asset.url, record.asset.sha256, record.asset.size, record.root, record.exe]) {
+      need(provisioner.includes(String(value)), `provisioner ${recordName} pin drift`);
+    }
+    need(runtimePins.includes(record.version), `runtime ${recordName} version pin drift`);
+    need(runtimePins.toLowerCase().includes(record.asset.sha256.slice(0, 8).toLowerCase()), `runtime ${recordName} short8 pin drift`);
+    const cache = path.join(childEnv.GLADIUS_CHROMIUM_CACHE, `${record.version}-${record.asset.sha256.slice(0, 8)}`);
+    for (const entry of record.files) {
+      const bytes = read(path.join(cache, entry.name));
+      need(bytes.length === entry.size && sha256(bytes) === entry.sha256, `${recordName} file drift: ${entry.name}`);
+    }
+    caches[recordName] = { record, cache };
   }
   const bundle = `gladius-v${version}-windows-x86_64.zip`;
   const stage = path.join(work, "runtime");
   fs.mkdirSync(path.join(stage, "THIRD-PARTY-LICENSES"), { recursive: true });
   for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.md", "README.md"]) fs.copyFileSync(file, path.join(stage, file));
   fs.copyFileSync("target/dist/gladius.exe", path.join(stage, "gladius.exe"));
-  fs.copyFileSync(path.join(cache, browser.root, "LICENSE.headless_shell"), path.join(stage, "THIRD-PARTY-LICENSES/LICENSE.headless_shell"));
+  // Attribution only, never browser bytes. The shell zip ships LICENSE.headless_shell;
+  // the full Chromium zip carries no LICENSE/COPYING file (its only attribution file is ABOUT).
+  const shellCache = caches.browser;
+  fs.copyFileSync(path.join(shellCache.cache, shellCache.record.root, "LICENSE.headless_shell"), path.join(stage, "THIRD-PARTY-LICENSES/LICENSE.headless_shell"));
+  const fullCache = caches.fullChromium;
+  const fullLicense = fullCache.record.files.find((entry) => /(^|\/)(LICENSE|COPYING)[^/]*$/i.test(entry.name));
+  if (fullLicense) {
+    fs.copyFileSync(path.join(fullCache.cache, fullLicense.name), path.join(stage, "THIRD-PARTY-LICENSES", "LICENSE.chromium"));
+  } else {
+    const about = fullCache.record.files.find((entry) => entry.name === `${fullCache.record.root}/ABOUT`);
+    need(about, "fullChromium attribution file (LICENSE or ABOUT) missing from pin record");
+    fs.copyFileSync(path.join(fullCache.cache, about.name), path.join(stage, "THIRD-PARTY-LICENSES/ABOUT.chromium"));
+  }
   assembleRuntime(stage, path.join(out, bundle));
   const archive = read(path.join(out, bundle));
   manifest.commit = commit;
