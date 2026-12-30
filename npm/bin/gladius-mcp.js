@@ -16,6 +16,10 @@ const RUNTIME_CACHE_OVERRIDE_ENV = 'GLADIUS_ENGINE_CACHE';
 const RUNTIME_BUNDLE_OVERRIDE_ENV = 'GLADIUS_ENGINE_BUNDLE';
 const BROWSER_CACHE_OVERRIDE_ENV = 'GLADIUS_CHROMIUM_CACHE';
 const BROWSER_PATH_OVERRIDE_ENV = 'GLADIUS_CHROMIUM';
+const ENGINE_ENV = 'GLADIUS_ENGINE';
+const HEADED_ENV = 'GLADIUS_HEADED';
+const ATTACH_ENV = 'GLADIUS_CDP_URL';
+const ENGINE_MANIFEST_KEYS = { shell: 'browser', chromium: 'fullChromium' };
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_ENTRIES = 4096;
 const MAX_TOTAL_UNCOMPRESSED = 2 * 1024 * 1024 * 1024;
@@ -95,17 +99,88 @@ function resolveRuntimeDir(manifest) {
   return { dir: path.join(root, 'gladius', 'engine', leaf), overridden, notes };
 }
 
-function resolveBrowserDir(manifest) {
-  const notes = [];
-  let root = process.env[BROWSER_CACHE_OVERRIDE_ENV];
-  let overridden = Boolean(root);
-  if (!root) {
-    root = process.env.LOCALAPPDATA;
-    if (!root) notes.push('LOCALAPPDATA is unset; set it or ' + BROWSER_CACHE_OVERRIDE_ENV);
+function engineRecord(manifest, engine) {
+  const key = ENGINE_MANIFEST_KEYS[engine];
+  const record = key && manifest[key];
+  if (!record || typeof record !== 'object') {
+    fail(`engine manifest has no pinned ${key || engine} browser record; refusing to run.`);
   }
-  const leaf = `${manifest.browser.version}-${shortHash(manifest.browser.asset.sha256)}`;
-  if (!root) return { dir: path.join('<unresolvable>', 'gladius', 'chromium', leaf), overridden, notes };
-  return { dir: path.join(root, 'gladius', 'chromium', leaf), overridden, notes };
+  return record;
+}
+
+function engineExeRel(browser) {
+  return `${browser.root}/${browser.exe}`;
+}
+
+function resolveBrowserDir(browser) {
+  const notes = [];
+  const override = process.env[BROWSER_CACHE_OVERRIDE_ENV];
+  const leaf = `${browser.version}-${shortHash(browser.asset.sha256)}`;
+  if (override && override.trim() !== '') {
+    // GLADIUS_CHROMIUM_CACHE is the cache root itself (matches the runtime
+    // resolver and scripts/fetch-chromium.ps1), not a LOCALAPPDATA stand-in.
+    return { dir: path.join(override.trim(), leaf), overridden: true, notes };
+  }
+  const root = process.env.LOCALAPPDATA;
+  if (!root) {
+    notes.push('LOCALAPPDATA is unset; set it or ' + BROWSER_CACHE_OVERRIDE_ENV);
+    return { dir: path.join('<unresolvable>', 'gladius', 'chromium', leaf), overridden: false, notes };
+  }
+  return { dir: path.join(root, 'gladius', 'chromium', leaf), overridden: false, notes };
+}
+
+function parseEngineValue(value, source) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (v === 'shell') return 'shell';
+  if (v === 'chromium' || v === 'chrome' || v === 'full') return 'chromium';
+  fail(`invalid engine '${value}' from ${source}; use --engine shell|chromium (or ${ENGINE_ENV}=shell|chromium).`);
+}
+
+function headedEnvTruthy() {
+  const raw = process.env[HEADED_ENV];
+  if (raw === undefined) return false;
+  const t = String(raw).trim().toLowerCase();
+  return !(t === '' || ['0', 'false', 'no', 'off'].includes(t));
+}
+
+function parseEngineArgs(args) {
+  let engineCli = null;
+  let headedCli = false;
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--engine') {
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith('--')) fail('--engine requires a value: shell or chromium.');
+      engineCli = parseEngineValue(value, '--engine');
+      i++;
+    } else if (a.startsWith('--engine=')) {
+      engineCli = parseEngineValue(a.slice('--engine='.length), '--engine');
+    } else if (a === '--headed') {
+      headedCli = true;
+    } else {
+      rest.push(a);
+    }
+  }
+  return { engineCli, headedCli, rest };
+}
+
+function resolveSelection(engineCli, headedCli) {
+  const rawEnv = process.env[ENGINE_ENV];
+  const envEngine = rawEnv === undefined || String(rawEnv).trim() === ''
+    ? null
+    : parseEngineValue(rawEnv, ENGINE_ENV);
+  const headed = Boolean(headedCli || headedEnvTruthy());
+  let engine = engineCli ?? envEngine;
+  if (!engine) engine = headed ? 'chromium' : 'shell';
+  if (engine === 'shell' && headed) {
+    fail(
+      'headed mode requires the full Chromium engine: pass --engine chromium ' +
+      `(or set ${ENGINE_ENV}=chromium) with --headed / ${HEADED_ENV}=1; ` +
+      'chrome-headless-shell cannot run headed.'
+    );
+  }
+  return { engine, headed };
 }
 
 function engineCommit(runtimeDir, manifest) {
@@ -125,12 +200,41 @@ function engineCommit(runtimeDir, manifest) {
   }
 }
 
-function printDoctor(manifest) {
+function browserPinReport(manifest, key) {
+  const browser = manifest[key];
+  if (!browser || typeof browser !== 'object') return null;
+  const dir = resolveBrowserDir(browser);
+  return {
+    manifestKey: key,
+    project: browser.project,
+    version: browser.version,
+    platform: browser.platform,
+    exe: browser.exe || null,
+    asset: browser.asset,
+    root: browser.root,
+    fileCount: browser.fileCount,
+    totalSize: browser.totalSize,
+    filesPinned: Array.isArray(browser.files) ? browser.files.length : 0,
+    cacheDir: dir.dir,
+    cacheOverridden: dir.overridden,
+    cacheNotes: dir.notes,
+    exePath: typeof browser.root === 'string' && typeof browser.exe === 'string'
+      ? path.join(dir.dir, ...`${browser.root}/${browser.exe}`.split('/'))
+      : null,
+  };
+}
+
+function printDoctor(manifest, selection) {
   const runtime = resolveRuntimeDir(manifest);
-  const browser = resolveBrowserDir(manifest);
+  const selectedRecord = engineRecord(manifest, selection.engine);
+  const selectedCache = resolveBrowserDir(selectedRecord);
   const commit = typeof manifest.commit === 'string' && /^[0-9a-f]{40}$/.test(manifest.commit)
     ? manifest.commit
     : 'unpublished';
+  const shells = browserPinReport(manifest, 'browser');
+  const full = browserPinReport(manifest, 'fullChromium');
+  const browsers = { shell: shells, chromium: full };
+  const selected = browsers[selection.engine];
   const report = {
     package: manifest.package,
     serverVersion: manifest.serverVersion,
@@ -139,6 +243,13 @@ function printDoctor(manifest) {
     engineCommit: engineCommit(runtime.dir, manifest),
     platform: process.platform,
     node: process.version,
+    selectedEngine: selection.engine,
+    headed: selection.headed,
+    engineSelection: {
+      env: ENGINE_ENV,
+      headedEnv: HEADED_ENV,
+      default: 'shell, or chromium when headed is requested',
+    },
     runtimeCacheDir: runtime.dir,
     runtimeCacheOverridden: runtime.overridden,
     runtimeCacheNotes: runtime.notes,
@@ -149,20 +260,23 @@ function printDoctor(manifest) {
       path: process.env[RUNTIME_BUNDLE_OVERRIDE_ENV] || null,
       note: 'diagnostics only: a normal run leaves this unset and provisions from the zip bundled under bin/; legacy pre-bundle packages attempt the manifest URL (unsupported, may 404); size and sha256 are checked either way',
     },
-    browserCacheDir: browser.dir,
-    browserCacheOverridden: browser.overridden,
-    browserCacheNotes: browser.notes,
+    browserCacheDir: selectedCache.dir,
+    browserCacheOverridden: selectedCache.overridden,
+    browserCacheNotes: selectedCache.notes,
     browserPathOverride: process.env[BROWSER_PATH_OVERRIDE_ENV] || null,
-    browser: {
-      project: manifest.browser.project,
-      version: manifest.browser.version,
-      platform: manifest.browser.platform,
-      asset: manifest.browser.asset,
-      root: manifest.browser.root,
-      fileCount: manifest.browser.fileCount,
-      totalSize: manifest.browser.totalSize,
-      filesPinned: Array.isArray(manifest.browser.files) ? manifest.browser.files.length : 0,
-    },
+    attachUrlSet: Boolean(process.env[ATTACH_ENV] && process.env[ATTACH_ENV].trim() !== ''),
+    browser: shells,
+    fullChromium: full,
+    browsers,
+    selectedBrowser: selected ? {
+      engine: selection.engine,
+      manifestKey: ENGINE_MANIFEST_KEYS[selection.engine],
+      version: selected.version,
+      exe: selected.exe,
+      root: selected.root,
+      cacheDir: selected.cacheDir,
+      exePath: selected.exePath,
+    } : null,
     runtime: manifest.runtime,
     network: 'none: this diagnostic performs no fetch and exits before any download code',
   };
@@ -172,19 +286,24 @@ function printDoctor(manifest) {
 
 function usage(exitCode, stream) {
   const text = [
-    'usage: gladius-mcp [--doctor | --print-manifest | --version | --help]',
+    'usage: gladius-mcp [--engine shell|chromium] [--headed] [--doctor | --print-manifest | --version | --help]',
     '',
-    '  (no args)            provision the pinned runtime + browser on first run, then serve MCP over stdio',
-    '  --doctor,            print the pinned manifest and the resolved cache',
+    '  (no args)            provision the pinned runtime + selected browser engine on first run, then serve MCP over stdio',
+    '  --engine <name>      browser engine: shell (default, headless-only) or chromium (full Chromium, headless or headed)',
+    '  --headed             run full Chromium headed (implies --engine chromium; refused with shell)',
+    '  --doctor,            print both pinned engines, the selected engine and the resolved caches',
     '  --print-manifest     paths, perform no network access, exit 0',
-    '  --version            print the launcher version, perform no network access, exit 0',
+    '  --version            print the launcher version and both pinned engines, perform no network access, exit 0',
     '  --help, -h           print this usage',
     '',
+    `env: ${ENGINE_ENV}=shell|chromium; ${HEADED_ENV}=1|true|yes|on (headed implies chromium; shell+headed is refused)`,
+    `attach: ${ATTACH_ENV} set skips browser provisioning entirely and passes the attach URL through`,
     'runtime cache: ' + path.join('%LOCALAPPDATA%', 'gladius', 'engine', '<serverVersion>-<bundleSha8>') + ` (override: ${RUNTIME_CACHE_OVERRIDE_ENV})`,
     'runtime ships in the tarball under bin/; first run provisions it locally (no release page needed)',
     `local bundle: unset by default; ${RUNTIME_BUNDLE_OVERRIDE_ENV} overrides the bundled zip with a file`,
     '              to verify and extract (pre-publish diagnostics only; size and sha256 are still checked)',
     'browser cache: ' + path.join('%LOCALAPPDATA%', 'gladius', 'chromium', '<version>-<zipSha8>') + ` (override: ${BROWSER_CACHE_OVERRIDE_ENV})`,
+    '               shell uses the browser pin (chrome-headless-shell); chromium uses the fullChromium pin (chrome.exe)',
     `explicit browser binary (skips browser provisioning): ${BROWSER_PATH_OVERRIDE_ENV}`,
     `platform: windows-x86_64 only (override: ${PLATFORM_OVERRIDE_ENV}=1, diagnostics only)`,
   ].join('\n') + '\n';
@@ -711,27 +830,37 @@ async function provisionRuntime(manifest, cacheDir, rt, lockDir) {
   log(`runtime cache ready (provisioned): ${cacheDir}`);
 }
 
-function checkBrowserPin(browser) {
+function checkBrowserPin(browser, engine) {
+  const label = engine === 'chromium' ? 'fullChromium (chromium)' : 'browser (shell)';
   if (!browser || typeof browser.version !== 'string' || browser.version.length === 0) {
-    fail('engine manifest has no pinned browser version; refusing to run.');
+    fail(`engine manifest ${label} has no pinned browser version; refusing to run.`);
   }
   const asset = browser.asset || {};
   if (isPlaceholderSha(asset.sha256) || !(asset.size > 0)) {
-    fail('engine manifest has no pinned browser archive hash; refusing to run.');
+    fail(`engine manifest ${label} has no pinned browser archive hash; refusing to run.`);
   }
   if (typeof asset.url !== 'string' || !asset.url.startsWith('https://')) {
-    fail('engine manifest has no https browser asset URL; refusing to run.');
+    fail(`engine manifest ${label} has no https browser asset URL; refusing to run.`);
+  }
+  if (typeof browser.root !== 'string' || browser.root.length === 0 || browser.root.includes('/') || browser.root.includes('\\')) {
+    fail(`engine manifest ${label} has no valid browser root; refusing to run.`);
+  }
+  if (typeof browser.exe !== 'string' || browser.exe.length === 0 || browser.exe.includes('/') || browser.exe.includes('\\')) {
+    fail(`engine manifest ${label} has no valid browser exe; refusing to run.`);
   }
   if (!Array.isArray(browser.files) || browser.files.length === 0) {
-    fail('engine manifest has no browser file list; refusing to run.');
+    fail(`engine manifest ${label} has no browser file list; refusing to run.`);
   }
   if (browser.files.length !== browser.fileCount) {
-    fail(`engine manifest browser file list (${browser.files.length}) != fileCount (${browser.fileCount}); refusing to run.`);
+    fail(`engine manifest ${label} browser file list (${browser.files.length}) != fileCount (${browser.fileCount}); refusing to run.`);
+  }
+  if (!browser.files.some((f) => f.name === engineExeRel(browser))) {
+    fail(`engine manifest ${label} file list has no entry for ${engineExeRel(browser)}; refusing to run.`);
   }
 }
 
 function reverifyBrowserCache(dir, browser) {
-  const exeRel = `${browser.root}/chrome-headless-shell.exe`;
+  const exeRel = engineExeRel(browser);
   const exeWant = browser.files.find((f) => f.name === exeRel);
   if (!exeWant) return `manifest has no entry for ${exeRel}`;
   const bad = checkFile(path.join(dir, ...exeRel.split('/')), exeWant);
@@ -752,13 +881,13 @@ function reverifyBrowserCache(dir, browser) {
   return null;
 }
 
-async function ensureBrowser(manifest, cacheDir) {
-  const browser = manifest.browser;
-  checkBrowserPin(browser);
+async function ensureBrowser(manifest, cacheDir, engine, browser) {
+  checkBrowserPin(browser, engine);
   const asset = browser.asset;
+  const label = `browser (${engine})`;
 
   const markerPath = path.join(cacheDir, '.ready');
-  const browserExeIn = (dir) => path.join(dir, ...`${browser.root}/chrome-headless-shell.exe`.split('/'));
+  const browserExeIn = (dir) => path.join(dir, ...engineExeRel(browser).split('/'));
   const reusable = (announce) => {
     let marker;
     try {
@@ -766,31 +895,33 @@ async function ensureBrowser(manifest, cacheDir) {
     } catch {
       return false;
     }
+    if (marker.engine !== engine) return false;
     if (marker.version !== browser.version) return false;
+    if (marker.exe !== browser.exe) return false;
     if (String(marker.zipSha256).toLowerCase() !== asset.sha256.toLowerCase()) return false;
     const reason = reverifyBrowserCache(cacheDir, browser);
     if (reason) {
-      if (announce) log(`cached browser invalid (${reason}); re-provisioning.`);
+      if (announce) log(`cached ${label} invalid (${reason}); re-provisioning.`);
       return false;
     }
     return true;
   };
   if (reusable(true)) {
     const ready = browserExeIn(cacheDir);
-    log(`browser cache ready (reused): ${cacheDir}`);
+    log(`browser cache ready (reused) [${engine}]: ${cacheDir}`);
     return ready;
   }
 
   try {
     await withProvisionLock(cacheDir, 'browser', async (lockDir) => {
       if (reusable(false)) {
-        log(`browser cache ready (reused): ${cacheDir}`);
+        log(`browser cache ready (reused) [${engine}]: ${cacheDir}`);
         return;
       }
       const reason = reverifyBrowserCache(cacheDir, browser);
       if (reason === null) {
-        log(`browser cache verifies but is unmarked; adopting ${cacheDir}`);
-        writeBrowserMarker(cacheDir, browser, asset);
+        log(`browser cache [${engine}] verifies but is unmarked; adopting ${cacheDir}`);
+        writeBrowserMarker(cacheDir, engine, browser, asset);
         return;
       }
       let present = false;
@@ -800,10 +931,10 @@ async function ensureBrowser(manifest, cacheDir) {
         present = false;
       }
       if (present) {
-        log(`browser cache at ${cacheDir} is unusable (${reason}); replacing it`);
+        log(`browser cache [${engine}] at ${cacheDir} is unusable (${reason}); replacing it`);
         await removeCacheTree(cacheDir);
       }
-      await provisionBrowser(manifest, cacheDir, browser, asset, lockDir);
+      await provisionBrowser(manifest, cacheDir, engine, browser, asset, lockDir);
     });
   } catch (err) {
     const reason = reverifyBrowserCache(cacheDir, browser);
@@ -816,8 +947,8 @@ async function ensureBrowser(manifest, cacheDir) {
       }
     })();
     fail(
-      `browser provisioning failed for ${cacheDir}: ${String(err.message).replace(/\.\s*$/, '')}. Cache dir: ${state}. ` +
-      `The browser is fetched from Google's Chrome-for-Testing endpoint at first run and is never bundled; ` +
+      `browser provisioning failed for ${cacheDir} (${label}): ${String(err.message).replace(/\.\s*$/, '')}. Cache dir: ${state}. ` +
+      `The ${label} browser is fetched from Google's Chrome-for-Testing endpoint at first run and is never bundled; ` +
       `check network access to ${asset.url}. Retry \`npx -y gladius-mcp@latest\`; if it keeps failing, delete ${cacheDir} ` +
       `and any sibling ${path.basename(cacheDir)}.lock / .staging-* directories, then retry.`
     );
@@ -826,15 +957,21 @@ async function ensureBrowser(manifest, cacheDir) {
   return ready;
 }
 
-function writeBrowserMarker(dir, browser, asset) {
+function writeBrowserMarker(dir, engine, browser, asset) {
   fs.writeFileSync(
     path.join(dir, '.ready'),
-    JSON.stringify({ version: browser.version, zipSha256: asset.sha256.toLowerCase() }, null, 2)
+    JSON.stringify({
+      engine,
+      version: browser.version,
+      exe: browser.exe,
+      root: browser.root,
+      zipSha256: asset.sha256.toLowerCase(),
+    }, null, 2)
   );
 }
 
-async function provisionBrowser(manifest, cacheDir, browser, asset, lockDir) {
-  log(`provisioning browser cache: ${cacheDir}`);
+async function provisionBrowser(manifest, cacheDir, engine, browser, asset, lockDir) {
+  log(`provisioning ${engine} browser cache: ${cacheDir}`);
   log(`downloading ${asset.url} (${asset.size} bytes)`);
   let data;
   try {
@@ -875,12 +1012,13 @@ async function provisionBrowser(manifest, cacheDir, browser, asset, lockDir) {
     if (total !== browser.totalSize) {
       throw new Error(`extracted total size ${total} != manifest ${browser.totalSize}`);
     }
-    const exeRel = `${browser.root}/chrome-headless-shell.exe`;
+    const exeRel = engineExeRel(browser);
     const exeEntry = want.get(exeRel);
+    if (!exeEntry) throw new Error(`manifest has no entry for ${exeRel}`);
     const exeHash = sha256File(path.join(staging, ...exeRel.split('/')));
     const exeLen = fs.statSync(path.join(staging, ...exeRel.split('/'))).size;
     log(`check staged ${exeRel}: computed=${exeHash} expected=${exeEntry.sha256} size=${exeLen} expected-size=${exeEntry.size}`);
-    writeBrowserMarker(staging, browser, asset);
+    writeBrowserMarker(staging, engine, browser, asset);
     heartbeatLock(lockDir);
     const moved = await renameWithRetry(staging, cacheDir, 'browser');
     if (!moved.ok) {
@@ -889,7 +1027,7 @@ async function provisionBrowser(manifest, cacheDir, browser, asset, lockDir) {
         throw new Error(`${moved.error.message} (final dir did not verify: ${reason})`);
       }
       log(`another gladius-mcp process published the browser cache first; using it`);
-      writeBrowserMarker(cacheDir, browser, asset);
+      writeBrowserMarker(cacheDir, engine, browser, asset);
       fs.rmSync(staging, { recursive: true, force: true });
       return;
     }
@@ -897,10 +1035,10 @@ async function provisionBrowser(manifest, cacheDir, browser, asset, lockDir) {
     fs.rmSync(staging, { recursive: true, force: true });
     throw err;
   }
-  log(`browser cache ready (provisioned): ${cacheDir}`);
+  log(`browser cache ready (provisioned) [${engine}]: ${cacheDir}`);
 }
 
-function runServer(cacheDir, manifest, browserExe) {
+function runServer(cacheDir, manifest, browserExe, selection) {
   const exe = path.join(cacheDir, manifest.runtime.server.name);
   if (!fs.existsSync(exe)) {
     let listing = '<unreadable>';
@@ -917,7 +1055,11 @@ function runServer(cacheDir, manifest, browserExe) {
   const env = { ...process.env };
   if (browserExe) env[BROWSER_PATH_OVERRIDE_ENV] = browserExe;
   env.GLADIUS_EXPECTED_VERSION = loadPackageVersion();
-  const child = spawn(exe, [], { stdio: 'inherit', env });
+  env[ENGINE_ENV] = selection.engine;
+  env[HEADED_ENV] = selection.headed ? '1' : '0';
+  const childArgs = ['mcp', '--engine', selection.engine];
+  if (selection.headed) childArgs.push('--headed');
+  const child = spawn(exe, childArgs, { stdio: 'inherit', env });
   child.on('error', (err) => fail(`cannot start ${exe}: ${err.message}`));
   child.on('exit', (code, signal) => {
     if (signal) {
@@ -926,6 +1068,18 @@ function runServer(cacheDir, manifest, browserExe) {
     }
     process.exit(code === null ? 1 : code);
   });
+}
+
+function printVersion(pkgVersion, manifest) {
+  const lines = [pkgVersion];
+  for (const engine of ['shell', 'chromium']) {
+    const key = ENGINE_MANIFEST_KEYS[engine];
+    const record = manifest[key];
+    if (record && typeof record === 'object') {
+      lines.push(`${engine}: ${record.version} (${record.root}/${record.exe})`);
+    }
+  }
+  process.stdout.write(lines.join('\n') + '\n');
 }
 
 async function main() {
@@ -939,21 +1093,26 @@ async function main() {
       `— reinstall with \`npx -y gladius-mcp@latest\` (then re-run --doctor); refusing to serve`
     );
   }
-  if (args.includes('--help') || args.includes('-h')) usage(0, process.stdout);
-  if (args.includes('--version') || args.includes('version')) {
+  const parsed = parseEngineArgs(args);
+  const rest = parsed.rest;
+  if (rest.includes('--help') || rest.includes('-h')) usage(0, process.stdout);
+  if (rest.includes('--version') || rest.includes('version')) {
     const known = new Set(['--version', 'version']);
-    const unknown = args.filter((a) => !known.has(a));
+    const unknown = rest.filter((a) => !known.has(a));
     if (unknown.length > 0) usage(2, process.stderr);
-    process.stdout.write(pkgVersion + '\n');
+    resolveSelection(parsed.engineCli, parsed.headedCli);
+    printVersion(pkgVersion, manifest);
     process.exit(0);
   }
-  if (args.includes('--doctor') || args.includes('--print-manifest')) {
+  if (rest.includes('--doctor') || rest.includes('--print-manifest')) {
     const known = new Set(['--doctor', '--print-manifest']);
-    const unknown = args.filter((a) => !known.has(a));
+    const unknown = rest.filter((a) => !known.has(a));
     if (unknown.length > 0) usage(2, process.stderr);
-    printDoctor(manifest); // exits 0; no network on this path by construction
+    const selection = resolveSelection(parsed.engineCli, parsed.headedCli);
+    printDoctor(manifest, selection); // exits 0; no network on this path by construction
   }
-  if (args.length > 0) usage(2, process.stderr);
+  if (rest.length > 0) usage(2, process.stderr);
+  const selection = resolveSelection(parsed.engineCli, parsed.headedCli);
 
   if (process.platform !== 'win32' && process.env[PLATFORM_OVERRIDE_ENV] !== '1') {
     fail(
@@ -968,18 +1127,26 @@ async function main() {
   }
   const readyRuntime = await ensureRuntime(manifest, runtime.dir);
 
-  const override = process.env[BROWSER_PATH_OVERRIDE_ENV];
-  if (override && override.trim() !== '') {
-    log(`using explicit browser from ${BROWSER_PATH_OVERRIDE_ENV}: ${override}`);
-    runServer(readyRuntime, manifest, null);
+  const attachUrl = process.env[ATTACH_ENV];
+  if (attachUrl && attachUrl.trim() !== '') {
+    log(`${ATTACH_ENV} is set; skipping browser provisioning and passing the attach URL through`);
+    runServer(readyRuntime, manifest, null, selection);
     return;
   }
-  const browser = resolveBrowserDir(manifest);
-  if (browser.dir.startsWith('<unresolvable>')) {
-    fail(`cannot provision the pinned browser: ${browser.notes.join('; ')}. Set ${BROWSER_CACHE_OVERRIDE_ENV} to an absolute directory.`);
+
+  const override = process.env[BROWSER_PATH_OVERRIDE_ENV];
+  if (override && override.trim() !== '') {
+    log(`using explicit browser from ${BROWSER_PATH_OVERRIDE_ENV}: ${override}; skipping browser provisioning`);
+    runServer(readyRuntime, manifest, null, selection);
+    return;
   }
-  const browserExe = await ensureBrowser(manifest, browser.dir);
-  runServer(readyRuntime, manifest, browserExe);
+  const browserRecord = engineRecord(manifest, selection.engine);
+  const browser = resolveBrowserDir(browserRecord);
+  if (browser.dir.startsWith('<unresolvable>')) {
+    fail(`cannot provision the pinned ${selection.engine} browser: ${browser.notes.join('; ')}. Set ${BROWSER_CACHE_OVERRIDE_ENV} to an absolute directory.`);
+  }
+  const browserExe = await ensureBrowser(manifest, browser.dir, selection.engine, browserRecord);
+  runServer(readyRuntime, manifest, browserExe, selection);
 }
 
 main().catch((err) => fail(err && err.message ? err.message : String(err)));
