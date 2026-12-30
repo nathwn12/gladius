@@ -1,6 +1,6 @@
 {
   "name": "gladius-mcp",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Gladius Flash: an ultra-light browser-use MCP server over CDP with 14 typed tools, dual pinned Chrome-for-Testing engines (default headless shell plus opt-in full Chromium headless/headed), and dual-era MCP (2026-07-28 + legacy initialize).",
   "keywords": [
     "opencode",
@@ -39,7 +39,7 @@
     "gladius-mcp": "./bin/gladius-mcp.js"
   },
   "scripts": {
-    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.10.1');process.exit(1)}\""
+    "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('gladius-mcp: global install refused \u2014 use npx gladius-mcp@0.11.0');process.exit(1)}\""
   },
   "files": [
     "bin/",
