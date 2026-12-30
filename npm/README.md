@@ -1,5 +1,5 @@
 <h1 align="center">gladius-mcp</h1>
-<p align="center"><strong>Gladius Flash: an ultra-light headless-browser MCP server over CDP with 14 typed tools, pinned Chromium, and dual-era MCP (2026-07-28 + legacy initialize).</strong></p>
+<p align="center"><strong>Gladius Flash: an ultra-light headless-browser MCP server over CDP with 14 typed tools, two pinned Chrome-for-Testing engines (headless shell default plus opt-in full Chromium), and dual-era MCP (2026-07-28 + legacy initialize).</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/gladius-mcp"><img src="https://img.shields.io/npm/v/gladius-mcp" alt="npm version" /></a>
@@ -43,7 +43,7 @@ opencode mcp list
 npx -y gladius-mcp --doctor
 ```
 
-`opencode mcp list` reports `gladius` after a restart. `--doctor` is an offline check: it prints the manifest and resolved cache paths and exits 0 without starting the server or downloading anything. On the first tool call the launcher provisions the runtime bundled in this tarball and the pinned browser from Google, verifying both by sha256 before reuse. npm is the release: there are no published GitHub Releases.
+`opencode mcp list` reports `gladius` after a restart. `--doctor` is an offline check: it prints the manifest and resolved cache paths and exits 0 without starting the server or downloading anything. On the first tool call the launcher provisions the runtime bundled in this tarball and only the selected pinned browser engine from Google (headless shell by default, full Chromium when `--engine chromium`/`GLADIUS_ENGINE=chromium` or headed mode selects it), verifying both by sha256 before reuse. It never falls back to an ambient or system browser, and never silently switches engines. npm is the release: there are no published GitHub Releases.
 
 Global npm installs are not supported: `preinstall` refuses them, and on npm 12 and newer dependency install scripts are blocked by default, so `npm install -g` can still place the files - use `npx` either way. The `--global` flag above writes OpenCode's global config; it does not npm-install the package globally.
 
@@ -55,9 +55,9 @@ Fourteen tools over one stdio connection, counted by `TOOL_COUNT` in `src/tools.
 
 ## Compatibility
 
-Dual-era MCP: MCP 2026-07-28 via stateless server/discover plus legacy initialize at 2025-11-25 and 2025-06-18. Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, and `close` detaches only its own session. Headless only — gladius never opens a visible window.
+Dual-era MCP: MCP 2026-07-28 via stateless server/discover plus legacy initialize at 2025-11-25 and 2025-06-18. Any MCP client that speaks stdio can spawn the same `npx -y gladius-mcp` command. Set `GLADIUS_CDP_URL` to drive a browser you already run: gladius attaches without launching or killing it, skips browser provisioning, and `close` detaches only its own session. The default headless shell never opens a window. Opt-in full Chromium runs headless unless headed is explicitly requested (`--headed` or `GLADIUS_HEADED=1`); headed with the shell engine is refused with a typed error before launch.
 
-Runtime: Windows 10/11 x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). The launcher needs Node.js >= 22.14.0 and an MCP client that speaks stdio. Fetching the browser on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary to skip that fetch.
+Runtime: Windows 10/11 x64 only; other platforms are refused at startup (`GLADIUS_MCP_ALLOW_NON_WINDOWS=1` is a diagnostics-only bypass). The launcher needs Node.js >= 22.14.0 and an MCP client that speaks stdio. Fetching the selected browser engine on first run needs network; set `GLADIUS_CHROMIUM` to an existing binary of the selected kind (or `GLADIUS_CDP_URL` to attach) to skip that fetch.
 
 ## Status
 

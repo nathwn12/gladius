@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+- Dual pinned Chrome-for-Testing engines: the default stays the headless-only `shell` (`chrome-headless-shell` 156.0.8078.80); opt-in full Chromium (`chromium` 156.0.8078.80, `chrome-win64\chrome.exe`) runs headless by default or headed when explicitly requested with `--engine chromium --headed` / `GLADIUS_ENGINE=chromium` + `GLADIUS_HEADED=1`. Selecting an engine provisions only that engine; both records are pinned in `scripts/chromium-manifest.json` and mirrored in `npm/engine-manifest.json`.
+- Explicit shell + headed is refused with a typed `invalid_args` error before resolution, provisioning, or spawn (CLI exits 2; launcher exits 1). Unknown engine names and explicit `GLADIUS_CHROMIUM` paths that do not match the selected engine/mode are typed `invalid_args` errors before spawn. There is no ambient/system browser resolution and no cross-engine fallback. `GLADIUS_CDP_URL` attach semantics are unchanged and skip browser provisioning; `close` only detaches.
+- CI checks both manifest records, provisions both pinned engines in the advisory `env-suites` job with per-record browser caches, runs real unit and guard tests in the required `test` job, and drops redundant debug compile/cache work from `build`. `browser-update.yml` bumps both engines with `-Update -Engine all` and syncs `npm/engine-manifest.json`.
+- Cargo `[profile.test]` disables incremental compilation so per-integration-test incremental directories no longer bloat `target/debug`; dev builds keep incremental compilation.
+- Docs, README and npm metadata describe both engines, opt-in headed scope, attach behavior, and dual-manifest release handling.
+
 ## [0.10.1] - 2026-12-22
 
 - Stderr structured-log format (timestamped LEVEL target message); tool input-schema tightening; uniform resultType on modern results.

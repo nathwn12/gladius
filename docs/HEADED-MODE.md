@@ -1,55 +1,49 @@
-# HEADED MODE - decision record (headless-only)
+# HEADED MODE - decision record (opt-in full Chromium)
 
-Owner decision, 2026-10-17: **headless-only. Headed mode is not built and is
-not planned.**
+Current decision (2026-12-30): **the default stays headless-only; headed mode is an
+explicit opt-in on the pinned full Chromium engine.**
 
-- The ONLY engine is the pinned `chrome-headless-shell` (a headless-only
-  content embedder). The artifact cannot go headed, and that is a property we
-  rely on - not a gap.
-- Nothing resolves, provisions, or launches a headed browser. There is no
-  headed code path at all: no `GLADIUS_HEADED` launch, no `--headed` launch,
-  never an automatic fallback and never a gate.
-- A headed request fails closed with an explicit unsupported error:
-  `GLADIUS_HEADED` set truthy refuses the launch in `launch()`, and a headed
-  CLI flag (`gladius mcp --headed`) exits 2 in `main.rs` before anything
-  resolves, provisions, or launches.
-- The visible path, if the owner ever needs eyes on a page, is an explicit
-  external attach (`GLADIUS_CDP_URL`) to an engine the user started
-  themselves. Gladius launches nothing, kills nothing, sweeps nothing there:
-  `close` only detaches the CDP session it opened.
+- Two pinned engines ship:
+  - `shell` (default): `chrome-headless-shell` at `156.0.8078.80-10a77466`. It is a
+    headless-only content embedder; it can never open a window.
+  - `chromium` (opt-in): full `chrome-win64\chrome.exe` at
+    `156.0.8078.80-16edb57d`, pinned by the `fullChromium` manifest record. It runs
+    headless by default and headed only when explicitly requested.
+- Selection: `--engine chromium` / `GLADIUS_ENGINE=chromium` for full Chromium;
+  `--headed` / truthy `GLADIUS_HEADED` for a visible full Chromium window (headed
+  implies `chromium` when no engine was named).
+- Shell + headed is refused with a typed `invalid_args` error before resolution,
+  provisioning, or spawn: the CLI exits 2, the launcher exits 1 before fetching.
+- There is no ambient/system browser resolution and no silent fallback or
+  cross-engine switch. Only the selected engine is provisioned.
 
-## Reasoning (kept)
+## Reasoning
 
-- Headless is the default and stays the default. No tool, no argument, and no
-  page can make a window appear.
+- Headless stays the default. No tool, no argument, and no page can make a window
+  appear unless the user explicitly asked for headed mode.
 - Gladius never launches, selects, or profiles anyone else's browser. No
   auto-selected system browser, no owner-profile path, ever.
-- Headlessness is asserted from the OS (no visible top-level window exists
-  for the instance), because CDP cannot observe window visibility.
+- The default shell path keeps its OS-level guarantee: no visible top-level window
+  exists for the instance (`tests/headless_chromium.rs`:
+  `headless_browser_has_no_visible_window`). The headed path is opt-in and tested
+  separately against the pinned full Chromium.
 
-## Retired design (not built)
+## External attach (unchanged)
 
-The earlier design below was superseded by the 2026-10-17 decision and is
-kept only so nobody re-proposes it:
-
-- `GLADIUS_HEADED=1` / `gladius mcp --headed` as a visible-window opt-in:
-  rejected, fails closed instead.
-- Visible fallback by attaching to a user-started headed engine with a debug
-  port: still true as an attach (see above), but it is not a headed MODE -
-  gladius itself stays headless-only.
-- "If the owned engine ever gains a headed mode, this record gets a
-  launch-args section": moot - the owned artifact is headless-only by
-  construction.
+`GLADIUS_CDP_URL` attaches to an engine the user started. Gladius launches nothing,
+kills nothing, sweeps nothing, and skips browser provisioning in the launcher;
+`close` only detaches the CDP session it opened. This is independent of the owned
+engine selection and is not a headed mode of gladius.
 
 ## Validation gate
 
 1. **No regression in default mode:** `cargo test --release`, `gladius selftest` ALL PASS.
-2. **Headless really stays headless:** assert from the OS that no visible
-   top-level window exists for the instance after navigate
+2. **Default shell stays headless:** assert from the OS that no visible
+   top-level window exists for the owned shell instance after navigate
    (`tests/headless_chromium.rs`: `headless_browser_has_no_visible_window`).
-3. **Headed fails closed:** `GLADIUS_HEADED=1` refuses the launch and a
-   headed CLI flag exits 2 (`headless_headed_request_fails_closed` plus the
-   `headed_request_fails_closed` unit test).
+3. **Headed is opt-in and shell+headed fails closed:** `GLADIUS_ENGINE=shell`
+   with `GLADIUS_HEADED=1` refuses before spawn, a headed CLI flag exits 2, and the
+   live headed full Chromium e2e tests exercise the visible path.
 4. **Isolation:** no launch ever resolves to a binary gladius does not own
    (the rewritten `no_console_flash` guard fails the build on any ambient or
    shared-browser resolution).

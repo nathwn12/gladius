@@ -35,8 +35,12 @@ debug = 0
 incremental = true
 opt-level = 0
 
+# Tests build one binary per integration target; incremental dirs for those
+# targets dominate target/debug without helping the edit-build loop, so keep
+# incremental on dev builds only.
 [profile.test]
 inherits = "dev"
+incremental = false
 
 [profile.release]
 lto = false

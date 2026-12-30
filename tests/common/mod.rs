@@ -102,11 +102,13 @@ pub fn pinned_chromium_exe() -> PathBuf {
 }
 
 /// Pinned full Chromium (manifest `fullChromium` record) - opt-in engine.
+#[allow(dead_code)]
 pub fn pinned_full_chromium_exe() -> PathBuf {
     pinned_exe_under("fullChromium", "chrome.exe")
 }
 
 /// Engine-aware pinned executable helper: `shell` or `chromium`.
+#[allow(dead_code)]
 pub fn pinned_engine_exe(engine: &str) -> PathBuf {
     match engine {
         "shell" => pinned_chromium_exe(),
