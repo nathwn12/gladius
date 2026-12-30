@@ -108,7 +108,7 @@ fn capabilities() -> Value {
 fn instructions() -> &'static str {
     static INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| {
         format!(
-            "Gladius Flash is headless-only (no headed mode). Always start with snapshot to get stable @eN refs, then act with @eN refs or CSS selectors. All {TOOL_COUNT} tools report typed errors (structuredContent code/reason alongside the prose); tool failures are results, never protocol errors. Everything rides CDP: no OS cursor, no OS keyboard, no focus stealing, no visible window on the owned headless engine (an engine you attached with GLADIUS_CDP_URL is yours). screenshot {{deterministic:true}}, assert_layout and layout prove pixels and geometry without a foreground tab; screenshot writes a file by default and returns path, bytes and checksum instead of inline image data. deterministic captures are frozen for CSS/WAAPI/SMIL/media in the main document and same-process frames; canvas, WebGL and cross-process iframes are sampled.",
+            "Gladius Flash drives two pinned Chromium engines: chrome-headless-shell is the default (lightweight, headless-only, no window); full Chromium is opt-in with GLADIUS_ENGINE=chromium (headless by default, or headed with GLADIUS_HEADED=1 / gladius mcp --engine chromium --headed, which opens a visible window). Always start with snapshot to get stable @eN refs, then act with @eN refs or CSS selectors. All {TOOL_COUNT} tools report typed errors (structuredContent code/reason alongside the prose); tool failures are results, never protocol errors. Everything rides CDP: no OS cursor, no OS keyboard, no focus stealing; the default owned shell never shows a window, and a headed full Chromium window is only ever opened by explicit opt-in. An engine you attached with GLADIUS_CDP_URL is yours and user-owned: gladius attaches only and close detaches without killing it. screenshot {{deterministic:true}}, assert_layout and layout prove pixels and geometry without a foreground tab; screenshot writes a file by default and returns path, bytes and checksum instead of inline image data. deterministic captures are frozen for CSS/WAAPI/SMIL/media in the main document and same-process frames; canvas, WebGL and cross-process iframes are sampled.",
             TOOL_COUNT = crate::tools::TOOL_COUNT
         )
     });
@@ -129,6 +129,12 @@ fn server_info() -> Value {
     }
     if let Some(url) = info.get("cdpUrl") {
         m.insert("cdpUrl".to_string(), url.clone());
+    }
+    if let Some(engine) = info.get("engine") {
+        m.insert("engine".to_string(), engine.clone());
+    }
+    if let Some(mode) = info.get("mode") {
+        m.insert("mode".to_string(), mode.clone());
     }
     m.insert("count".to_string(), json!(crate::tools::TOOL_COUNT));
     let mut gated = serde_json::Map::new();

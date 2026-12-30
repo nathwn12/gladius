@@ -126,20 +126,35 @@ async fn run() -> i32 {
             }
         ),
     );
-    if args.iter().any(|a| a == "--headed" || a == "headed") {
-        log::error(
-            "gladius::main",
-            format_args!(
-                "headed mode is not supported: gladius is headless-only by owner decision \
-                 (2026-10-17); the owned chrome-headless-shell artifact cannot go headed. \
-                 Attach to an externally started engine with GLADIUS_CDP_URL instead"
-            ),
-        );
-        std::process::exit(2);
-    }
-    let arg = args.first().map(|s| s.as_str());
-    let code = match arg {
-        None | Some("mcp") => match tokio::spawn(mcp::serve()).await {
+    let first = args.first().map(|s| s.as_str());
+    let serve_flags = match first {
+        None => Some(parse_serve_flags(&[])),
+        Some("mcp") => Some(parse_serve_flags(&args[1..])),
+        Some(a)
+            if a == "--headed"
+                || a == "headed"
+                || a == "--engine"
+                || a.starts_with("--engine=") =>
+        {
+            Some(parse_serve_flags(&args))
+        }
+        _ => None,
+    };
+    if let Some(flags) = serve_flags {
+        let flags = match flags {
+            Ok(flags) => flags,
+            Err(e) => {
+                log::error("gladius::main", format_args!("{e}"));
+                return 2;
+            }
+        };
+        if let Some(engine) = flags.engine {
+            std::env::set_var("GLADIUS_ENGINE", engine);
+        }
+        if flags.headed {
+            std::env::set_var("GLADIUS_HEADED", "1");
+        }
+        return match tokio::spawn(mcp::serve()).await {
             Ok(Ok(())) => 0,
             Ok(Err(e)) => {
                 log::error("gladius::main", format_args!("{e}"));
@@ -149,7 +164,9 @@ async fn run() -> i32 {
                 log::error("gladius::main", format_args!("serve task failed: {e}"));
                 1
             }
-        },
+        };
+    }
+    let code = match first {
         #[cfg(feature = "selftest")]
         Some("selftest") => {
             let handle = std::thread::Builder::new()
@@ -196,11 +213,56 @@ async fn run() -> i32 {
             log::error(
                 "gladius::main",
                 format_args!(
-                    "usage: gladius [mcp|selftest|--version]; unknown subcommand: {other}"
+                    "usage: gladius [mcp [--engine shell|chromium] [--headed]|selftest|--version]; \
+                     unknown subcommand: {other}"
                 ),
             );
             2
         }
+        None => 0,
     };
     code
+}
+
+#[derive(Default)]
+struct ServeFlags {
+    engine: Option<&'static str>,
+    headed: bool,
+}
+
+fn parse_serve_flags(args: &[String]) -> Result<ServeFlags, String> {
+    let mut flags = ServeFlags::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--headed" || arg == "headed" {
+            flags.headed = true;
+        } else if arg == "--engine" {
+            let Some(value) = args.get(i + 1) else {
+                return Err(
+                    "invalid_args: --engine requires a value (allowed: shell, chromium)"
+                        .to_string(),
+                );
+            };
+            flags.engine = Some(browser::canonical_engine_flag(value)?);
+            i += 1;
+        } else if let Some(value) = arg.strip_prefix("--engine=") {
+            flags.engine = Some(browser::canonical_engine_flag(value)?);
+        } else {
+            return Err(format!(
+                "invalid_args: unknown flag '{arg}' for gladius mcp \
+                 (usage: gladius mcp [--engine shell|chromium] [--headed])"
+            ));
+        }
+        i += 1;
+    }
+    if flags.engine == Some("shell") && flags.headed {
+        return Err(
+            "invalid_args: --engine shell with --headed is not supported: \
+             chrome-headless-shell is headless-only; use GLADIUS_ENGINE=chromium or \
+             --engine chromium --headed"
+                .to_string(),
+        );
+    }
+    Ok(flags)
 }
