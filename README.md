@@ -1,31 +1,33 @@
+# Gladius Flash
+
 <p align="center">
   <img src="assets/icon.svg" width="120" height="120" alt="Gladius Flash icon" />
 </p>
 
-<h1 align="center">Gladius Flash</h1>
+<p align="center">Gladius Flash lets AI agents inspect pages, check layout and save screenshots through MCP on Windows x64.</p>
 
-<p align="center"><strong>Give an AI agent a headless browser over MCP/CDP — test, screenshot, and check layout with no Node or Playwright in the runtime.</strong></p>
+---
 
 <p align="center">
   <a href="https://www.npmjs.com/package/gladius-mcp"><img src="https://img.shields.io/npm/v/gladius-mcp" alt="npm version"></a>
   <a href="https://github.com/nathwn12/gladius/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/gladius/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-14-brightgreen" alt="14 tools">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64"></a>
+  <a href="#tools"><img src="https://img.shields.io/badge/tools-14-brightgreen" alt="14 tools"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center"><a href="#quick-start">Quick Start</a> · <a href="#use-it">Use it</a> · <a href="#tools">Tools</a> · <a href="#compatibility">Compatibility</a> · <a href="#configure-it">Configure it</a> · <a href="#requirements">Requirements</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
 
-Gladius Flash is a small stdio MCP server that gives an agent a real headless browser over CDP. It ships 14 typed tools — navigate, snapshot, click, type, evaluate, wait_for, targets, network, console, fetch_text, layout, assert_layout, screenshot, and close — backed by two pinned Chrome-for-Testing engines: the headless shell (default, headless-only) and opt-in full Chromium for headless or headed runs. It runs headless by default on Windows x64; pass `--engine chromium --headed` (or set `GLADIUS_ENGINE=chromium` and `GLADIUS_HEADED=1`) for a visible full Chromium window, or use `GLADIUS_CDP_URL` to drive a browser you already run.
-
-| Problem | Gladius Flash |
-| --- | --- |
-| Browser tests need a Node + Playwright stack in the agent runtime | **One Rust binary over stdio** — no Node or Playwright in the runtime (Node only launches it via `npx`) |
-| Screenshots you cannot trust or reproduce | **Deterministic capture** — file path, byte count, and checksum on every shot |
-| Layout breaks found by eyeballing pixels | **Measured geometry** — `layout` / `assert_layout` report boxes, overflow, and overlaps with no pixels at all |
+Gladius Flash is one Rust binary over stdio — no Node or Playwright in the server runtime (Node only launches it via `npx`). It gives an agent a real headless browser over CDP; the full tool list is under [Tools](#tools) and the engine choices are under [Compatibility](#compatibility).
 
 ## Quick Start
+
+### Requirements
+
+- Windows 10/11 x64 only.
+- Node 22.14 or newer, for the `npx` launcher (`engines.node` is `>=22.14.0` in `npm/package.json`).
+- An MCP client that speaks stdio.
 
 Add the server with the official OpenCode command and restart the client:
 
@@ -37,7 +39,7 @@ Everything after `--` is the server command. Add `--global` for the global confi
 
 Or write the raw `mcp.servers` entry yourself:
 
-```jsonc
+```json
 {
   "mcp": {
     "servers": {
@@ -50,20 +52,36 @@ Or write the raw `mcp.servers` entry yourself:
 }
 ```
 
-Verify after a restart with `opencode mcp list` and `npx -y gladius-mcp --doctor`. npm is the release: the first tool call provisions the bundled runtime and the browser, both sha256-verified.
+**Registration check** — after a restart:
+
+```sh
+opencode mcp list
+```
+
+**Offline diagnostic** — prints the pinned manifest and resolved cache paths only; it starts no server and downloads nothing:
+
+```sh
+npx -y gladius-mcp --doctor
+```
+
+On the first normal launcher run, the launcher verifies the bundled runtime and provisions the selected browser engine unless that step is bypassed (`GLADIUS_CDP_URL` attach or an explicit `GLADIUS_CHROMIUM` path; see [Configure it](#configure-it)). The owned browser starts later, on the first browser-dependent tool call.
 
 ## Use it
 
-Ask the agent to open a page, take a snapshot, then act on a ref. The loop is the same for every task: navigate, snapshot, then a tool that acts on an `@eN` ref.
+Ask the agent to open a page, take a snapshot, then act on a ref. The loop is the same for every task: navigate, snapshot, then a tool that acts on an `@eN` ref from that snapshot. Layout checks (`layout` / `assert_layout`) prove measured geometry — boxes, overflow and overlaps — with no pixels at all, and screenshots are deterministic captures you can trust and reproduce.
+
+Pick `element` from the most recent `snapshot` reply: refs change with every snapshot, and a stale ref fails with a typed `stale_ref` error.
+
+**DEMO — illustrative MCP calls** — illustrative only, not runnable code
 
 ```js
 await navigate({ url: "http://localhost:3000" });
 const snap = await snapshot();
-await click({ element: "@e12" });
+await click({ element: "@eN" });
 const shot = await screenshot({ deterministic: true });
 ```
 
-`shot` carries the written file path, byte count and checksum; image data is returned inline only when a call passes `inline: true`.
+`shot` carries the written file's `path`, `bytes` and `checksum`. Image data comes back inline only when a call passes `inline: true` — that inline image is an explicit opt-in, never the default.
 
 ## Tools
 
@@ -104,12 +122,6 @@ No flag serves MCP. The launcher's other flags are `--doctor`, `--print-manifest
 | `GLADIUS_TOOL_BUDGET_MS` | `90000` | Budget for one tool call; a per-call `_budgetMs` overrides it. |
 | `GLADIUS_STARTUP_TIMEOUT_SECS` | `30` | Deadline for the owned-engine readiness poll. |
 | `GLADIUS_BACKEND_CAPS` | `render` | `dom-only` makes `screenshot` refuse with a typed error instead of returning a fake image. |
-
-## Requirements
-
-- Windows 10/11 x64 only.
-- Node 22.14 or newer, for the `npx` launcher.
-- An MCP client that speaks stdio.
 
 ## Development
 
